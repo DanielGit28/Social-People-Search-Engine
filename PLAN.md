@@ -405,7 +405,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 
 **Cut line (agreed up front):** S1 is built only if P0–P6 are done by Mon night. If time runs short, P6 shrinks to "Redis down → text-only ranking" plus EMF latency metrics. The frontend (P5) keeps its full half-day: it *is* the demo.
 
-- [ ] **P0 — Skeleton and local stack** *(Fri)*
+- [x] **P0 — Skeleton and local stack** *(Fri)*
   uv workspace, Dockerfile, docker-compose with all infra, `core` config + logging, FastAPI `/health` `/ready`, Makefile, ruff/pytest wired, CI-less but `make lint test` green. **Also verify Archify installs and renders a trivial diagram.**
   **Done when:** `make up` brings everything healthy, `/ready` returns all-green, and Archify produces a test diagram.
 

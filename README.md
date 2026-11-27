@@ -16,3 +16,12 @@ make help        # all targets
 ```
 
 API docs: http://localhost:8000/docs · optional UIs: `make tools` (OpenSearch Dashboards :5601, Kafka UI :8080)
+
+## Diagrams (Archify)
+
+Architecture diagrams are generated with [Archify](https://github.com/tt-a1i/archify), installed as project-local Claude Code skills (not committed):
+
+```bash
+npx -y skills@latest add https://archify.si --skill archify --skill archify-pr --agent claude-code --copy --yes
+node .claude/skills/archify/bin/archify.mjs doctor
+```
