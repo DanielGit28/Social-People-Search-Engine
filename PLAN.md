@@ -1,0 +1,491 @@
+# EulerPhi Take-Home — Social People Search Engine
+
+> **Build plan for Claude Code.** Read this whole file before writing any code. Work phase by phase (Section 16). At the end of each phase, run the checks in "Done when", commit, and tick the phase in Section 16.
+
+---
+
+## 0. Context
+
+- **Candidate:** Daniel (backend engineer). **Company:** EulerPhi, a pre-seed social platform.
+- **Assignment:** build a **working prototype** of a complex people-search engine for a social platform (think LinkedIn/Instagram search). It shows people who are known, close, and recommended first. It must cover **data storage, data processing, and cloud infrastructure**, and come with an **architecture diagram generated with Archify** (https://github.com/tt-a1i/archify).
+- **Deadline:** repo sent **Wed Dec 2, 2026** (Thu Dec 3 as buffer). It is presented live in the next interview.
+- **Audience:** a pre-seed startup. **Pragmatism matters as much as scale:** cheap to run today, with a clear path to 10× and 100×.
+
+## 1. Goals, non-goals, targets
+
+### Functional goals
+1. **Typeahead people search:** prefix, typo-tolerant, accent-insensitive (`jose rodri` → "José Rodríguez").
+2. **Full search** with filters: company, school, city, title keyword. Cursor pagination.
+3. **Personalized ranking.** The same query gives different order for different viewers. Every result returns **explainable reasons**: `1st degree`, `12 mutual connections`, `Also at Kodama Labs`, `Studied at UCR`, `Near you (Heredia)`.
+4. **People You May Know (PYMK):** friends-of-friends plus shared company/school/city, scored and explained.
+5. **Near-real-time updates.** A profile edit or new connection shows up in search/PYMK within seconds, through the event pipeline.
+6. **Privacy and safety:** blocked users (either direction) never appear, **effective immediately** for the two users involved. Private profiles are visible only to their 1st-degree connections.
+7. **Search signals:** clicks and impressions flow back into a popularity feature.
+8. **Stretch:** hybrid semantic search (BM25 + embeddings), e.g. "backend engineers in Heredia".
+
+### Non-goals (state these explicitly in the README)
+- Real authentication. The viewer is chosen by an `X-Viewer-Id` header (a "view as" demo switcher). An ADR describes the prod approach.
+- Connection request/accept workflow. `POST /connections` creates an accepted connection immediately.
+- Multi-region, HA, autoscaling in the demo environment. These are described in the doc as the target prod architecture.
+- Real people or real companies. All data is synthetic and fictional.
+
+### SLOs (measured and reported in the README)
+| Metric | Target |
+|---|---|
+| Typeahead latency | p95 < 100 ms (server-side) |
+| Search latency | p95 < 200 ms (server-side) |
+| Index freshness (DB commit → searchable) | p95 < 5 s |
+| PYMK refresh after new connection | < 60 s for both users |
+| Block takes effect for the two users | immediately (next request) |
+| Demo dataset | 200K users, ~4M directed connection rows |
+
+### Known, accepted staleness (document in ARCHITECTURE.md)
+- A profile switching to private can still appear in **other** viewers' cached results for up to the cache TTL (60 s). Caches are keyed by viewer version, and a third party's edit doesn't bump every viewer's version.
+- Cursor pagination reads from a cached ranked list. If the cache expires mid-pagination, the list is recomputed and order can shift slightly.
+
+## 2. Tech stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Language | **Python 3.12** | `uv` workspace monorepo, `ruff` (lint + format), `mypy` (lenient), `pytest` |
+| API | **FastAPI** + Uvicorn, Pydantic v2 | async throughout |
+| DB | **PostgreSQL 16** | SQLAlchemy 2.x (async) + `psycopg` 3, **Alembic** migrations |
+| Streaming | **Apache Kafka (KRaft, single broker)** | `confluent-kafka` client, idempotent producer |
+| Search | **OpenSearch** | `opensearch-py`. Use the latest version Amazon OpenSearch Service offers (check `aws opensearch list-versions`); match the local Docker image to it |
+| Cache / graph features | **Valkey 8 / Redis 7+** | `redis-py` asyncio. Needs `SINTERCARD` (≥ 7.0) |
+| Embeddings (stretch) | `fastembed` (ONNX, no torch), multilingual 384-dim model, e.g. `paraphrase-multilingual-MiniLM-L12-v2`. Verify it's in fastembed's supported list; otherwise pick another multilingual ≤384-dim model | Behind a provider interface so **Bedrock Titan Embeddings v2** can be swapped in |
+| Logging | `structlog` JSON | see Section 10 |
+| Frontend | **Vite + React + TypeScript + Tailwind** | static build → S3 + CloudFront |
+| IaC | **Terraform** (AWS provider ≥ 5), local state | `infra/terraform` |
+| Load test | **k6** | `loadtest/` |
+| Diagrams | **Archify** | install per `https://raw.githubusercontent.com/tt-a1i/archify/main/llms.txt`. **Verify it works in P0.** |
+
+**One Python Docker image** for every backend process (`api`, `outbox-relay`, `indexer`, `graph-worker`, `signals-worker`, `seed`). Different `command:` per service. This keeps build and deploy simple.
+
+## 3. Repository layout
+
+The repository root is this repo (`Social-People-Search-Engine`).
+
+```
+./
+├── PLAN.md                  # this file (keep the progress checklist updated)
+├── README.md                # what, why, run locally, run on AWS, results
+├── ARCHITECTURE.md          # design deep-dive (Section 15)
+├── DEMO.md                  # 10-minute demo script
+├── Makefile                 # all common commands (Section 13)
+├── docker-compose.yml       # full local stack
+├── .env.example
+├── pyproject.toml           # uv workspace root
+├── packages/
+│   └── core/                # shared lib: config, logging, db models, events, redis keys, os client, ranking
+├── services/
+│   ├── api/                 # FastAPI app
+│   └── workers/             # outbox_relay, indexer, graph_worker, signals_worker
+├── seed/                    # synthetic data generator, loader, bootstrap jobs
+├── frontend/                # Vite React app
+├── infra/
+│   ├── terraform/           # modules: network, app_host, rds, cache, opensearch, cdn, observability, budget
+│   └── deploy/              # docker-compose.prod.yml, user_data, deploy scripts
+├── loadtest/                # k6 scripts + results
+├── eval/                    # golden queries + relevance eval script
+└── docs/
+    ├── adr/                 # architecture decision records
+    └── diagrams/            # Archify outputs
+```
+
+## 4. Data model (PostgreSQL, the source of truth)
+
+Use **`BIGINT` integer IDs** everywhere. Redis intsets and OpenSearch `terms` filters depend on it.
+
+```
+companies(id BIGINT PK, name TEXT, industry TEXT, size_bucket TEXT)
+schools(id BIGINT PK, name TEXT, city_id BIGINT)
+cities(id BIGINT PK, name TEXT, country TEXT, lat DOUBLE, lon DOUBLE)
+
+users(
+  id BIGINT PK, handle TEXT UNIQUE, full_name TEXT, headline TEXT, title TEXT,
+  company_id BIGINT FK, school_id BIGINT FK, city_id BIGINT FK,
+  bio TEXT, is_private BOOL DEFAULT false,
+  connection_count INT DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 1,          -- bumped on EVERY change to the row (incl. connection_count); used for idempotent indexing
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+)
+
+connections(user_id BIGINT, other_id BIGINT, created_at TIMESTAMPTZ,
+            PRIMARY KEY (user_id, other_id))  -- stored in BOTH directions
+  + index on (other_id)
+
+blocks(blocker_id BIGINT, blocked_id BIGINT, created_at TIMESTAMPTZ,
+       PRIMARY KEY (blocker_id, blocked_id))
+
+outbox(
+  id BIGSERIAL PK, aggregate_type TEXT, aggregate_id BIGINT,
+  event_type TEXT, payload JSONB, trace_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT now(), published_at TIMESTAMPTZ NULL
+)
+  + partial index on (id) WHERE published_at IS NULL
+```
+
+**Rules:**
+- Every write endpoint changes domain tables **and** inserts its outbox row(s) **in the same transaction** (transactional outbox pattern).
+- **`users.version` is the only version the search index trusts.** Anything that changes an indexed field bumps it. Example: creating or deleting a connection runs `UPDATE users SET connection_count = connection_count ± 1, version = version + 1` for **both** users in the same transaction, and emits a `user.updated` outbox row for each, in addition to the `connection.*` event.
+
+## 5. Event pipeline (Kafka)
+
+### Topics (6 partitions each, RF=1 in demo, 7-day retention)
+| Topic | Key | Producer | Consumers |
+|---|---|---|---|
+| `users.changed` | user_id | outbox relay | indexer, graph-worker (feature hash) |
+| `connections.changed` | smaller user_id of the pair | outbox relay | graph-worker |
+| `blocks.changed` | smaller user_id of the pair | outbox relay | graph-worker |
+| `search.events` | viewer_id | API (direct, fire-and-forget) | signals-worker |
+| `*.dlq` | same | consumers on poison messages | — (inspected manually) |
+
+The indexer does **not** consume `connections.changed`: count changes reach it as `user.updated` with a bumped version (Section 4).
+
+### Event envelope (Pydantic model in `packages/core/events.py`)
+```json
+{
+  "event_id": "uuid",
+  "event_type": "user.updated | user.created | connection.created | connection.deleted | block.created | search.impression | search.click",
+  "schema_version": 1,
+  "occurred_at": "ISO-8601",
+  "trace_id": "propagated from the originating request",
+  "payload": { ... }
+}
+```
+`trace_id` is also set as a **Kafka header**.
+
+### Processes
+- **outbox-relay:** **single instance** (it preserves per-key order). Loop: `SELECT ... FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` → produce (idempotent producer, `acks=all`) → flush → mark `published_at`. Delivery is at-least-once. Log batch size and relay lag. Scaling the relay is covered in the ADR (partition the outbox by key hash).
+- **indexer:** consumes `users.changed`. Loads the **current** user row plus joined company/school/city names, then writes the **full document** to OpenSearch using **`version_type=external` with `users.version`**, so out-of-order or replayed events can never overwrite newer data. Version conflicts (409) count as success (already applied). **No other process writes to the index**, so external versioning stays sound. Uses bulk API with micro-batches (≤ 200 docs or 250 ms). Logs `index.applied` with `freshness_ms = now - occurred_at`.
+- **graph-worker:** handlers treat the event as a **"pair X changed" notification and read the pair's current truth from Postgres**, then apply that state to Redis. Replays, duplicates, and reordering all converge to the DB state by construction.
+  - `connection.created/deleted` → read whether `(a,b)` exists in `connections`; `SADD` or `SREM` on `conn:{a}` / `conn:{b}` accordingly. Recompute PYMK for a and b now. Bump `ver:{a}` and `ver:{b}`. Mark each of their friends' PYMK stale (`SADD pymk:stale ...`), recomputed lazily on read.
+  - `block.created` → read both directions from `blocks`; set `blk:{a}` ∋ b and `blk:{b}` ∋ a (merged both directions); bump versions. (The API already applied this synchronously; see Section 11. The worker is the reconciler.)
+  - `user.updated` → refresh `feat:{id}` hash from the DB row.
+- **signals-worker:** consumes `search.events`. On click: `ZINCRBY clicks:d:{yyyymmdd} 1 {result_id}` (daily ZSET, TTL 8 days). Every 60 s: `ZUNIONSTORE pop:7d` over the last 7 daily keys. **Popularity lives only in Redis.** The re-ranker reads it with `ZMSCORE pop:7d` in the same pipeline as the other features. It is **never** written to OpenSearch, since that would conflict with external versioning.
+
+**Consumer standards:** manual commits after successful processing, max 3 retries with backoff, then DLQ. Graceful shutdown on SIGTERM. Each consumer exports a lag gauge (Section 10).
+
+## 6. Search index (OpenSearch)
+
+- Index `people_v1` behind alias **`people`** (supports zero-downtime reindex; explain this in the ADR).
+- Analyzers:
+  - `name_text`: standard tokenizer + lowercase + `asciifolding`
+  - `name_prefix` (index-time): standard + lowercase + asciifolding + `edge_ngram(2..15)`; search-time uses `name_text`
+- Mapping (key fields):
+  `id` (long), `handle` (keyword), `full_name` (text `name_text`, subfields `.prefix` `name_prefix`, `.keyword`), `headline` (text), `title` (text + keyword), `company_id/school_id/city_id` (long), `company_name/school_name/city_name` (text + keyword), `country` (keyword), `location` (geo_point), `is_private` (boolean), `connection_count` (integer), `version` (long), *(stretch)* `embedding` (knn_vector, 384, HNSW, cosine). **No `popularity` field**: it's in Redis (Section 5).
+- **Typeahead query:** `bool.should` (minimum 1) of:
+  - `match` on `full_name.prefix` with **`operator: and`** (every typed token must prefix-match: `jose rodri` ≠ every José), boost 3
+  - `match` on `full_name` with **`fuzziness: AUTO, prefix_length: 1, operator: and`** (an analyzed query, so accents/case are folded before fuzzing; never a raw `fuzzy` term query), boost 1.5
+  - `match_bool_prefix` on `handle`, boost 2; `match` on `title` / `company_name`, boost 0.5
+  → top **50** candidates.
+- **Search query:** `bool` with `multi_match` (best_fields + phrase boost) over name/headline/title/company/school, filters as `term` clauses → top **200** candidates.
+- **Privacy filter, applied inside OpenSearch so top-k stays correct:**
+  - `must_not: terms(id, blk:{viewer})`
+  - `filter: bool.should[ term(is_private=false), terms(id, conn:{viewer}) ]` with `minimum_should_match: 1`
+  - Exclude the viewer themself.
+  - (`terms` max is 65,536 by default; the largest demo degree is ~1,500.)
+
+## 7. Ranking (re-rank stage in the API)
+
+Two stages: **retrieve** (OpenSearch, text relevance + privacy) → **re-rank** (social graph features from Redis).
+
+For each candidate `c` and viewer `v`:
+- `text` = OpenSearch score normalized to [0,1] within the candidate set (divide by max score)
+- `deg1` = `c ∈ conn:{v}` (`SMISMEMBER`, one call for all candidates)
+- `mutuals` = `SINTERCARD 2 conn:{v} conn:{c} LIMIT 1000`, **pipelined** for all candidates in one round trip (the `LIMIT` bounds the cost for hub users)
+- `deg2` = `mutuals > 0 and not deg1`
+- `same_company / same_school / same_city` from `feat:{v}` vs candidate doc fields
+- `pop` = `ZMSCORE pop:7d` for candidates, normalized (log-scaled, divided by max)
+
+```
+social = 3.0*deg1 + 1.5*deg2 + 0.8*ln(1+mutuals)
+       + 0.7*same_company + 0.5*same_school + 0.4*same_city + 0.3*pop
+gate   = 1 if text >= TEXT_FLOOR (0.3) else text / TEXT_FLOOR
+score  = 1.0*text + gate * social
+```
+- **Text-relevance gate:** social signals boost only candidates that actually match the query well. A weak fuzzy match (a friend named "Mario" for `maría`) can't outrank a strong exact match just for being a friend. The golden eval includes a case for this.
+- Weights and `TEXT_FLOOR` live in config (`RANKING_WEIGHTS` env/JSON) so they can be tuned live in the demo.
+- Response includes `degree`, `mutual_count`, `reasons[]` (human-readable, top 3), and with `debug=1`, the per-feature `score_breakdown` (including the gate).
+- Keep ranking a **pure function** in `packages/core/ranking.py` (features in → scores + reasons out), 100% unit tested.
+
+## 8. PYMK
+
+- Candidates for `u` = union of `conn:{f}` for f in `conn:{u}` (cap: sample at most 200 friends, preferring smaller sets), minus `u`, minus `conn:{u}`, minus `blk:{u}`. Mutual counts come from counting occurrences across the fetched friend sets (pipelined `SMEMBERS`, `Counter` in Python). Plus up to 100 users from the same company/school (via OpenSearch `term` query, with the same privacy filter) as cold-start candidates.
+- Score = `1.0*ln(1+mutuals) + 0.6*same_company + 0.4*same_school + 0.3*same_city + 0.1*pop`. Same reasons format. Scoring is a pure function in `packages/core`.
+- Store the top 50 in `pymk:{u}` (ZSET, TTL 24 h), plus reasons in `pymk:r:{u}` (HASH id → JSON).
+- At read time, filter out anyone now in `conn:{u}` or `blk:{u}`, so a stale list never shows a blocked or already-connected user.
+- **Compute strategy:** event-driven for directly affected users; **lazy on read** if missing or stale; batch precompute only for demo personas at seed time. The ADR explains why at scale this becomes an offline Spark/EMR job with incremental updates.
+
+## 9. Redis / Valkey key design
+
+| Key | Type | Purpose |
+|---|---|---|
+| `conn:{id}` | SET of ints | 1st-degree connections (intset-encoded → compact) |
+| `blk:{id}` | SET of ints | blocked either direction |
+| `feat:{id}` | HASH | company_id, school_id, city_id (viewer features) |
+| `ver:{id}` | INT | viewer cache version; `INCR` on any graph change |
+| `c:s:{viewer}:{ver}:{sha1(query+filters)}` | STRING (JSON) | ranked candidate list for search, TTL 60 s (pages are slices of it) |
+| `c:t:{viewer}:{ver}:{prefix}` | STRING (JSON) | typeahead cache, TTL 30 s |
+| `pymk:{id}` / `pymk:r:{id}` | ZSET / HASH | PYMK results, TTL 24 h |
+| `pymk:stale` | SET | users needing lazy recompute |
+| `clicks:d:{yyyymmdd}` | ZSET | daily click counts, TTL 8 days |
+| `pop:7d` | ZSET | rolling 7-day clicks, rebuilt every 60 s by signals-worker |
+| `rl:{client_ip}:{minute}` | INT | fixed-window rate limit (e.g. 600 req/min) |
+| `events:recent` | LIST | last 50 pipeline events for the debug feed (`LPUSH` + `LTRIM`) |
+
+**Cache invalidation via versioned keys:** never SCAN/DEL. Bumping `ver:{viewer}` makes old keys unreachable, and they expire through TTL. Explain this in an ADR.
+
+**Client IP for rate limiting:** behind CloudFront every request comes from a CloudFront IP. Derive `client_ip` from `CloudFront-Viewer-Address` (forwarded by the origin request policy), falling back to the right-most untrusted `X-Forwarded-For` entry, then the socket peer locally. One helper, unit tested.
+
+## 10. Logging and observability
+
+- **structlog JSON** to stdout in every process. Common fields: `ts, level, service, env, trace_id, event, duration_ms`. Pretty console renderer when `ENV=local`.
+- **Trace propagation:** API middleware reads `X-Request-ID` or generates one, binds it to contextvars, and returns it as a response header. It's stored in `outbox.trace_id`, then becomes a Kafka header, which consumers bind before handling. **One profile edit must be traceable API → outbox → Kafka → indexer → OpenSearch by grepping a single trace_id.** Show this in the demo.
+- **Key log events:**
+  - `search.completed` {viewer_id, query_hash, query_len, filters, cache_hit, candidates, os_ms, rerank_ms, total_ms, results, degraded}. Log the raw query only when `LOG_RAW_QUERIES=true` (default true locally, false in cloud), as a privacy touch.
+  - `typeahead.completed` (same shape)
+  - `outbox.published` {batch, oldest_age_ms}
+  - `index.applied` {user_id, version, freshness_ms}
+  - `pymk.recomputed` {user_id, candidates, ms, trigger=event|lazy|batch}
+  - `consumer.lag` {group, topic, lag} every 15 s
+  - errors with `exc_info`, and DLQ writes
+- **Metrics:** emit **CloudWatch Embedded Metric Format (EMF)** objects in the logs, so CloudWatch extracts metrics with no agent and no extra infra: `SearchLatency`, `TypeaheadLatency`, `CacheHit`, `IndexFreshness`, `ConsumerLag`, `Errors`. Dimensions: `service`, `env`.
+- **API debug:** `debug=1` returns `timings` and `score_breakdown`. `GET /v1/debug/recent-events` returns the last 50 pipeline events (`events:recent`), so the frontend can show events flowing live.
+- **Health:** `/health` (liveness), `/ready` (checks PG, Redis, OpenSearch, Kafka).
+- **Cloud:** Docker `awslogs` log driver → CloudWatch log groups `/eulerphi/{service}` (7-day retention). A Terraform CloudWatch **dashboard** shows p50/p95/p99 latency, cache hit ratio, index freshness, consumer lag, and errors.
+
+## 11. API contract (v1)
+
+All endpoints accept `X-Viewer-Id`. Errors use RFC 7807 problem JSON. OpenAPI is served at `/docs`.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/v1/typeahead?q=&limit=8` | min 2 chars, cache 30 s |
+| GET | `/v1/search?q=&company_id=&school_id=&city_id=&mode=keyword\|hybrid&cursor=&limit=20&debug=0\|1` | cursor = opaque base64 of offset within the cached ranked list (max 200 results) |
+| GET | `/v1/users/{id}` | respects privacy/blocks relative to the viewer |
+| PATCH | `/v1/users/{id}` | edit headline/title/company/city/is_private → bump version + outbox `user.updated` |
+| POST | `/v1/users` | create a user (demo: appears in search within seconds) |
+| GET | `/v1/users/{id}/pymk?limit=10` | lazy compute if missing or stale |
+| POST / DELETE | `/v1/connections` `{user_id, other_id}` | both directions + both users' count/version + outbox |
+| POST | `/v1/blocks` `{blocked_id}` | DB + outbox in one transaction, **then synchronously** `SADD blk:*` both ways + `INCR ver:*` for both users (safety-critical, so it takes effect on the next request; the graph-worker reconciles) |
+| POST | `/v1/events/search` `{type: impression\|click, query_hash, result_id, position}` | → Kafka directly |
+| GET | `/v1/demo/personas` | the scripted demo users |
+| GET | `/v1/debug/recent-events` | pipeline event feed |
+| GET | `/health`, `/ready` | |
+
+Search result item:
+```json
+{ "id": 123, "full_name": "María Rodríguez", "headline": "...", "title": "...",
+  "company": "Kodama Labs", "city": "Heredia", "degree": 2, "mutual_count": 12,
+  "reasons": ["12 mutual connections", "Also at Kodama Labs"], "score": 4.21,
+  "score_breakdown": { ... only if debug=1 } }
+```
+
+## 12. Synthetic data (`seed/`)
+
+`python -m seed generate --users 200000 --seed 42 --out data/` is **deterministic**, so local and cloud get identical data and personas.
+
+- **Reference data (all fictional names):** ~40 cities (weighted: San José, Heredia, Alajuela, Cartago, Liberia, plus LatAm hubs such as CDMX, Bogotá, Medellín, Lima, Santiago, Buenos Aires, São Paulo, plus Madrid, Austin, Miami, NYC, SF). ~2,000 companies with power-law sizes and industries. ~150 schools.
+- **Users:** Faker with `es_CR`/`es_MX`/`es_CO`/`pt_BR`/`en_US` locales weighted by city. Realistic titles and headlines from templates. 5% private profiles.
+- **Graph (~4M directed rows ≈ 2M undirected edges):** a power-law degree per user (min 3, median ~15, a few > 1,500). Edges chosen 55% same company, 25% same school, 12% same city, 8% random. No self-edges or duplicates. ~0.5% blocks. `connection_count` computed at load time.
+- **Deliberate name collisions** (the key demo moment): 15× "María Rodríguez", 12× "José Fernández", 10× "Daniel Mora", 8× "Ana Solís", spread across different companies/cities/networks. Also a few "Mario …" / "Marina …" near the personas, to exercise the text-relevance gate.
+- **5 scripted personas** with handcrafted neighborhoods, for example:
+  - `ana.backend` — backend engineer at "Kodama Labs", UCR-like school, Heredia
+  - `luis.design` — designer at "Pura Vida Studio", San José
+  - `sofia.data` — data scientist at "Andes Analytics", Medellín
+  - `marco.founder` — founder, highly connected (a hub)
+  - `newbie` — 0 connections (shows cold-start PYMK via company/school)
+  Each persona sees a **different** "María Rodríguez" at #1 when typing `maria`. Write this down as golden expectations in `eval/golden.yaml`. Persona neighborhoods are injected **after** the random graph, so they're stable regardless of `--users`.
+- **Loading:** CSV → Postgres via `COPY` (fast). Then the **bootstrap jobs**:
+  - `seed bootstrap-index`: bulk-loads OpenSearch directly from Postgres (the **backfill path**, separate from the **streaming path** — explain both in ARCHITECTURE.md), also with `version_type=external`
+  - `seed bootstrap-redis`: loads `conn:*`, `blk:*`, `feat:*` with pipelining
+  - `seed bootstrap-pymk --personas`: precomputes PYMK for the personas
+  - Target: full seed + bootstrap in < 15 min on the cloud box. Log progress.
+
+## 13. Local development
+
+`docker-compose.yml` services: `postgres`, `valkey`, `kafka` (KRaft, `apache/kafka`), `kafka-init` (creates topics), `opensearch` (single node, security plugin disabled locally), `opensearch-dashboards` (profile `tools`), `kafka-ui` (profile `tools`), `api`, `outbox-relay`, `indexer`, `graph-worker`, `signals-worker`, `frontend` (Vite dev server).
+
+Makefile targets (minimum):
+```
+make up / down / logs / ps
+make migrate                 # alembic upgrade head
+make seed USERS=200000       # generate + load + bootstrap (use USERS=20000 for fast local dev)
+make test / lint / fmt
+make eval                    # relevance eval on golden queries
+make loadtest TARGET=http://localhost:8000
+make trace ID=<trace_id>     # grep all services' logs for one trace
+make cloud-plan / cloud-up / cloud-deploy / cloud-seed / cloud-down   # see Section 14
+```
+
+## 14. AWS deployment (Free plan account, $120 credits, region `us-east-1`)
+
+### Constraint
+This account is on the **AWS Free plan**. **Amazon MSK is a Paid-plan-only service**, so **Kafka runs self-hosted (KRaft, single broker) in Docker on the EC2 app host**. Everything else is managed. The ADR describes the prod path: MSK across 3 AZs.
+
+**Risk: other Free-plan restrictions are unverified.** Run an early **smoke test** (see phase P2.5): `terraform apply` of network + ElastiCache + OpenSearch only (the exact instance types below), confirm creation succeeds, then destroy. Cost: well under $1. **Requires Daniel's explicit yes.**
+
+### Topology
+```
+User ── HTTPS ──> CloudFront
+                   ├── default behavior ──> S3 (frontend build, Origin Access Control)
+                   └── /v1/*, /health ───> EC2 app host :80 (caching disabled)
+                                            │  docker compose: api (uvicorn, 2 workers), outbox-relay,
+                                            │  indexer, graph-worker, signals-worker, kafka (EBS volume, 1 GB heap)
+                   private subnets ─────────┼──> RDS PostgreSQL 16 (db.t4g.micro, 20 GB gp3, single-AZ)
+                                            ├──> ElastiCache Valkey (cache.t4g.small, single node)
+                                            └──> OpenSearch Service (t3.small.search, 1 node, no standby,
+                                                 VPC domain; use t3.medium.search if the embeddings stretch is on)
+```
+
+### Terraform modules (`infra/terraform/`)
+- **network:** VPC, 2 public + 2 private subnets across 2 AZs. **No NAT gateway** (cost). EC2 in a public subnet (it has a public IP, so it can reach ECR/SSM/CloudWatch without NAT). Managed services in private subnets (they need no internet).
+- **app_host:** EC2 **t3.large** (Amazon Linux 2023, 30 GB gp3 root + 20 GB gp3 for Kafka data). An IAM instance profile grants: SSM Session Manager (no SSH keys, no port 22), ECR pull, CloudWatch Logs write, SSM Parameter Store read. `user_data` installs Docker + the compose plugin. Security group: **inbound :80 only from the CloudFront origin-facing managed prefix list**. The prefix list counts as ~55 rules toward the 60-rule SG limit, so this SG is dedicated to it; other rules go in a second SG.
+- **rds:** Postgres 16, not publicly accessible, SG allows only the app-host SG. Password generated by Terraform and stored in **SSM Parameter Store SecureString** (free, unlike Secrets Manager).
+- **cache:** ElastiCache Valkey, SG from the app host only.
+- **opensearch:** VPC domain. Access policy allows the VPC. SG from the app host only. Create the OpenSearch service-linked role if missing. Encryption at rest + node-to-node + HTTPS enforced.
+- **cdn:** S3 bucket (private) + CloudFront with OAC, two origins as above. The API behavior uses the managed `CachingDisabled` cache policy and `AllViewerExceptHostHeader` origin request policy, and forwards `CloudFront-Viewer-Address` (for rate limiting).
+- **ecr:** one repository `eulerphi/backend`.
+- **observability:** log groups (7-day retention), CloudWatch dashboard, alarms on API 5xx and consumer lag (SNS email optional).
+- **budget:** **AWS Budget $40/month** with alerts at 50% / 80% / 100%.
+- Tag every resource `Project=eulerphi-takehome`, `Owner=daniel`, `Env=demo`.
+
+### Deploy flow
+- `make cloud-up` → `terraform apply` (**ask Daniel before running; never apply or destroy without explicit confirmation**)
+- `make cloud-deploy` → build the image, push to ECR, `aws s3 sync` the frontend build, CloudFront invalidation, then `aws ssm send-command` on the host: write `.env` from Parameter Store, `docker compose -f docker-compose.prod.yml pull && up -d`, run migrations.
+- `make cloud-seed` → SSM command running the `seed` container (generate → COPY into RDS → bootstrap index / redis / pymk).
+- `make cloud-down` → `terraform destroy` (after the interview).
+
+### Cost estimate (verify in AWS Pricing Calculator before applying)
+| Resource | ~$/day |
+|---|---|
+| EC2 t3.large + EBS + public IPv4 | ~2.20 |
+| RDS db.t4g.micro + 20 GB | ~0.45 |
+| ElastiCache cache.t4g.small | ~0.80 |
+| OpenSearch t3.small.search + 10 GB (may be covered by free-tier hours) | ~0.00–0.90 |
+| S3 + CloudFront + CloudWatch | ~0.10 |
+| **Total** | **~$3.5–4.5/day → ~$25–35 for a week** |
+
+Bring the environment up **Tuesday**, keep it running through the interview, and destroy it afterwards.
+
+## 15. Documentation deliverables
+
+- **README.md:** pitch (3 lines), feature list, quickstart (`make up && make migrate && make seed USERS=20000`), cloud URL, SLO results table (measured), load-test summary, repo map, non-goals.
+- **ARCHITECTURE.md**, the centerpiece for the interview:
+  1. Problem and requirements (including the SLOs and accepted staleness)
+  2. High-level architecture (Archify diagram)
+  3. Read path step by step: cache → retrieve → privacy → re-rank (with text gate) → explain
+  4. Write path step by step: transactional outbox → Kafka → consumers, idempotency via external versioning and DB-truth reconciliation, at-least-once + idempotent = effectively-once; why blocks are also applied synchronously
+  5. Backfill vs streaming indexing; alias-based zero-downtime reindex; single-writer rule for the index
+  6. Ranking model and why it's explainable; how it would evolve (learning-to-rank on click logs)
+  7. PYMK: event-driven + lazy + batch; how it becomes Spark/EMR at scale
+  8. Caching strategy (versioned keys)
+  9. Privacy model
+  10. Observability (trace through the pipeline, EMF metrics, dashboard)
+  11. Failure modes: Kafka down (outbox buffers; no data loss), OpenSearch down (degrade to Postgres name lookup + friends), Redis down (skip re-rank, text-only ranking, privacy filters from Postgres), poison messages (DLQ)
+  12. **Scaling path table:** demo (200K users) → 10× (2M) → 100× (20M+): MSK multi-AZ, OpenSearch multi-node with dedicated masters and shards by user-ID hash, Redis cluster mode, ECS/EKS autoscaling, graph features precomputed offline, read replicas, multi-region later
+  13. Cost: demo cost vs projected cost at 10×
+- **docs/adr/** (short: context → decision → consequences):
+  - 0001 Transactional outbox vs dual writes vs Debezium CDC
+  - 0002 OpenSearch vs Postgres FTS vs Typesense/Meilisearch
+  - 0003 Social re-rank with Redis sets vs a graph DB (Neptune)
+  - 0004 Self-hosted Kafka on EC2 for the demo (Free-plan constraint) vs MSK in prod
+  - 0005 PYMK compute strategy (event + lazy + batch)
+  - 0006 Cache invalidation with versioned keys
+  - 0007 Viewer identity via header for the demo; prod auth approach
+  - 0008 (if built) Hybrid semantic search
+- **Archify diagrams** in `docs/diagrams/`: (1) system overview, (2) search read path, (3) write/indexing path, (4) AWS deployment topology. Embed or link them in ARCHITECTURE.md.
+- **DEMO.md:** a 10-minute script (Section 17).
+
+## 16. Phases and progress checklist
+
+> Claude Code: tick each box when "Done when" passes, then commit (`feat(phase-N): ...`). Run `make lint test` before every commit. Never commit secrets or `.env`.
+
+**Cut line (agreed up front):** S1 is built only if P0–P6 are done by Mon night. If time runs short, P6 shrinks to "Redis down → text-only ranking" plus EMF latency metrics. The frontend (P5) keeps its full half-day: it *is* the demo.
+
+- [ ] **P0 — Skeleton and local stack** *(Fri)*
+  uv workspace, Dockerfile, docker-compose with all infra, `core` config + logging, FastAPI `/health` `/ready`, Makefile, ruff/pytest wired, CI-less but `make lint test` green. **Also verify Archify installs and renders a trivial diagram.**
+  **Done when:** `make up` brings everything healthy, `/ready` returns all-green, and Archify produces a test diagram.
+
+- [ ] **P1 — Schema and synthetic data** *(Sat AM)*
+  Alembic migrations (Section 4), generator (Section 12), COPY loader, personas, `eval/golden.yaml`.
+  **Done when:** `make seed USERS=20000` loads in < 2 min; row counts and degree distribution printed; personas exist.
+
+- [ ] **P2 — Event pipeline and indexing** *(Sat PM)*
+  Event models, outbox writes in a shared unit-of-work helper, outbox-relay, topic init, indexer with external versioning, bootstrap-index, bootstrap-redis, graph-worker (connections/blocks/features, DB-truth reconciliation).
+  **Done when:** PATCH a user → searchable change in < 5 s with one trace_id visible across api/relay/indexer logs (`make trace`). Replaying a topic from offset 0 changes nothing (idempotency test). Creating a connection updates `connection_count` in the index.
+
+- [ ] **P2.5 — AWS smoke test** *(Sat/Sun, ~30 min, needs Daniel's yes)*
+  Minimal Terraform: network + ElastiCache + OpenSearch with the planned instance types. Apply, confirm, destroy.
+  **Done when:** both services create successfully on the Free plan account (or alternatives are chosen and logged in Section 19).
+
+- [ ] **P3 — Search API** *(Sun)*
+  Typeahead + search query builders, privacy filters, re-ranker (pure function + Redis feature fetch with pipelining, text gate), reasons, caching with versioned keys, cursor pagination, rate limit (client-IP helper), `debug=1`, synchronous block application.
+  **Done when:** unit tests for ranking/query builder/client-IP pass; golden eval passes (each persona's expected top-1 for `maria`, plus the gate case); a block hides the user on the very next request; local p95 under SLO on 20K users.
+
+- [ ] **P4 — PYMK and signals** *(Mon AM)*
+  PYMK compute (event/lazy/batch), endpoints, signals-worker (daily click ZSETs → `pop:7d`), `search.events` emission from the API, `pop` in the re-rank.
+  **Done when:** connecting two personas updates both PYMK lists in < 60 s; `newbie` gets cold-start suggestions; clicks change `pop:7d`.
+
+- [ ] **P5 — Frontend** *(Mon PM)*
+  Persona switcher; search bar with typeahead dropdown; result cards (initials avatar, name, headline, degree badge, mutuals, reasons); filter sidebar; PYMK panel with Connect; profile drawer with Edit; Debug drawer (timings, score breakdown, trace_id); Live pipeline feed (polls `/v1/debug/recent-events`). Clean, minimal, responsive.
+  **Done when:** the full demo script (Section 17) works locally end to end.
+
+- [ ] **P6 — Observability polish** *(Mon night)*
+  EMF metrics, consumer lag reporter, DLQ handling, `LOG_RAW_QUERIES`, failure-mode degradations (Redis down → text-only ranking, etc.) with tests.
+  **Done when:** stopping Redis keeps search working (degraded, flagged in the response), and logs show the degradation.
+
+- [ ] **S1 — Stretch: hybrid semantic search** *(only if P0–P6 are done by Mon night)*
+  Embedding provider interface (fastembed default, Bedrock optional), embeddings at index time (bootstrap + streaming), OpenSearch hybrid query + normalization search pipeline, `mode=hybrid`, ADR 0008.
+  **Done when:** "backend engineers in Heredia" returns relevant people who don't literally match all words.
+
+- [ ] **P7 — AWS infrastructure and deploy** *(Tue)*
+  Terraform modules (Section 14), prod compose, deploy/seed scripts, CloudWatch dashboard, budget.
+  **Done when:** (after Daniel approves `apply`) the CloudFront URL serves the app; `make cloud-seed` completes with 200K users; the dashboard shows live metrics.
+
+- [ ] **P8 — Load test and relevance eval** *(Tue PM)*
+  k6 scenarios: typeahead-heavy mix (70% typeahead with realistic prefix sequences, 25% search, 5% PYMK) ramping to the max sustainable RPS. Report server-side p50/p95/p99 from logs/metrics, plus client-side. Relevance eval report.
+  **Done when:** `loadtest/RESULTS.md` and the README SLO table are filled with real numbers.
+
+- [ ] **P9 — Docs, diagrams, demo** *(Wed)*
+  ARCHITECTURE.md, ADRs, Archify diagrams, DEMO.md, README final pass. Fresh clone → `make up && make migrate && make seed` works.
+  **Done when:** Daniel can present from the docs alone.
+
+## 17. Demo script (10 minutes, for DEMO.md)
+
+1. **(1 min)** Problem + SLOs + architecture diagram.
+2. **(2 min)** As `ana.backend`, type `mari` → typeahead. Open the debug drawer: cache miss, OpenSearch ms, re-rank ms. Type again → cache hit.
+3. **(2 min)** Switch to `sofia.data`, same query → a different María at #1. Show the reasons and score breakdown. *"Same text relevance, different social context."*
+4. **(2 min)** As `newbie`, show cold-start PYMK. Click **Connect** on a suggestion → the live pipeline feed shows `connection.created` flowing → PYMK refreshes in seconds.
+5. **(1 min)** Edit a profile (new company) → searchable within seconds. Run `make trace ID=...` (or CloudWatch Logs Insights) to follow one trace_id across 4 services.
+6. **(1 min)** Privacy: block someone → they disappear from results on the very next keystroke.
+7. **(1 min)** Load-test numbers vs SLOs, cost per day, scaling path table, what I'd do next.
+
+## 18. Working agreements for Claude Code
+
+- Follow the phases in order. Don't jump ahead to the frontend or infra before P3 is green (P2.5 is the only exception: it's a risk check).
+- Keep functions small and typed. Business logic (ranking, query building, PYMK scoring, event handling) goes in `packages/core` as pure, tested code.
+- Prefer boring, well-known libraries. No new infrastructure components without an ADR.
+- Every new behavior gets a test. Integration tests run against the compose stack (`pytest -m integration`).
+- **Never** run `terraform apply`/`destroy` or anything that costs money without Daniel's explicit "yes".
+- Never commit secrets. Use `.env.example` with placeholders only.
+- When something in this plan is ambiguous or turns out wrong (a library version, a model name, an AWS limit), choose the simplest working option, note it in the "Decisions log" below, and keep going.
+
+## 19. Decisions log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-27 | Search engine (not messaging) | Covers storage + processing + infra; more distinctive; plays to AI/embeddings background |
+| 2026-11-27 | Python 3.12 backend | Search/LLM/embeddings ecosystem |
+| 2026-11-27 | Self-hosted Kafka on EC2 | AWS Free plan excludes MSK |
+| 2026-11-27 | No NAT gateway, CloudFront in front of EC2 | Cost; single HTTPS domain, no CORS, no ALB |
+| 2026-11-27 | Popularity lives only in Redis (`pop:7d`), read at re-rank | Partial updates to OpenSearch would conflict with `version_type=external` |
+| 2026-11-27 | Connection writes bump `users.version` + `connection_count` and emit `user.updated`; indexer is the single index writer | External versioning needs one strictly increasing version per doc |
+| 2026-11-27 | Blocks applied to Redis synchronously in the API, worker reconciles | Safety feature must take effect on the next request |
+| 2026-11-27 | Graph-worker reads pair state from Postgres instead of trusting event payloads | Replays/reordering converge to DB truth by construction |
+| 2026-11-27 | Typeahead uses analyzed `match` with `operator: and` (+ fuzziness) instead of `multi_match` OR / raw `fuzzy` | Precision (`jose rodri` ≠ every José) and accent folding on fuzzy matches |
+| 2026-11-27 | Text-relevance gate on social boosts | Weak fuzzy matches shouldn't outrank exact matches just for being friends |
+| 2026-11-27 | Rate-limit key from `CloudFront-Viewer-Address` | Behind CloudFront the socket IP is always CloudFront's |
+| 2026-11-27 | AWS smoke test (P2.5) before Tuesday | Free-plan restrictions on ElastiCache/OpenSearch are unverified |
