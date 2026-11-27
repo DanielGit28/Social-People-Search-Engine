@@ -1,59 +1,40 @@
-"""Row counts, degree distribution, and persona sanity checks, read back from Postgres."""
+"""Row counts, degree distribution, and persona sanity checks, read back from Postgres.
+
+The queries live in `seed/sql/*.sql` so they can also be run by hand in psql.
+"""
 
 from typing import Any
 
+from psycopg.rows import dict_row
+
 from seed.db import connect
-from seed.personas import PERSONAS, SPECIALS
+from seed.personas import COLLISIONS, PERSONAS, SPECIALS
+from seed.queries import sql
 
 
 def collect() -> dict[str, Any]:
-    with connect() as conn, conn.cursor() as cur:
-        counts = {}
-        for t in ("cities", "companies", "schools", "users", "connections", "blocks", "outbox"):
-            cur.execute(f"SELECT count(*) FROM {t}")
-            counts[t] = cur.fetchone()[0]  # type: ignore[index]
-        cur.execute(
-            """
-            SELECT min(connection_count),
-                   percentile_disc(0.5) WITHIN GROUP (ORDER BY connection_count),
-                   percentile_disc(0.9) WITHIN GROUP (ORDER BY connection_count),
-                   percentile_disc(0.99) WITHIN GROUP (ORDER BY connection_count),
-                   max(connection_count),
-                   round(avg(connection_count), 1),
-                   count(*) FILTER (WHERE connection_count > 1500),
-                   round(100.0 * avg(is_private::int), 2)
-            FROM users
-            """
-        )
-        row = cur.fetchone()
-        assert row is not None
-        degree = dict(zip(["min", "p50", "p90", "p99", "max", "mean", "over_1500"], row[:7],
-                          strict=True))  # fmt: skip
-        cur.execute(
-            "SELECT count(*) FROM connections c "
-            "WHERE NOT EXISTS (SELECT 1 FROM connections r "
-            "WHERE r.user_id = c.other_id AND r.other_id = c.user_id)"
-        )
-        asymmetric = cur.fetchone()[0]  # type: ignore[index]
-        handles = [p.handle for p in PERSONAS] + [s.handle for s in SPECIALS]
-        cur.execute(
-            "SELECT u.handle, u.full_name, co.name, ci.name, u.connection_count "
-            "FROM users u JOIN companies co ON co.id = u.company_id "
-            "JOIN cities ci ON ci.id = u.city_id WHERE u.handle = ANY(%s) ORDER BY u.id",
-            (handles,),
-        )
-        people = [dict(zip(["handle", "name", "company", "city", "connections"], r, strict=True))
-                  for r in cur.fetchall()]  # fmt: skip
-        cur.execute(
-            "SELECT full_name, count(*) FROM users "
-            "WHERE full_name IN ('María Rodríguez', 'José Fernández', 'Daniel Mora', 'Ana Solís') "
-            "GROUP BY full_name ORDER BY 2 DESC"
-        )
-        collisions: dict[str, int] = dict(cur.fetchall())
+    handles = [p.handle for p in PERSONAS] + [s.handle for s in SPECIALS]
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+
+        def one(name: str, **params: Any) -> dict[str, Any]:
+            row = cur.execute(sql(name), params or None).fetchone()
+            assert row is not None, name
+            return row
+
+        def many(name: str, **params: Any) -> list[dict[str, Any]]:
+            return cur.execute(sql(name), params or None).fetchall()
+
+        counts = one("row_counts")
+        degree = one("degree_distribution")
+        asymmetric = one("asymmetric_connections")["asymmetric"]
+        people = many("people_by_handle", handles=handles)
+        collisions = {
+            r["name"]: r["users"] for r in many("name_collisions", names=list(COLLISIONS))
+        }
     return {
         "counts": counts,
         "degree": degree,
-        "private_pct": float(row[7]),
+        "private_pct": float(degree.pop("private_pct")),
         "asymmetric_connection_rows": asymmetric,
         "people": people,
         "collisions": collisions,

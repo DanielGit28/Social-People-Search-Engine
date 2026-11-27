@@ -498,3 +498,4 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Measured graph: p50 degree 19, mean ~21, ~4.2M directed rows at 200K (plan said median ~15) | Hits the ~4M row target; kept |
 | 2026-11-27 | Persona friends exclude collision names and any Mari* first name; designated Marías/Mario are the only competitors | Makes the golden `maria` expectations deterministic |
 | 2026-11-27 | Measured: `make seed` 11 s at 20K, 95 s at 200K (local) | Well under the 2 min / 15 min targets |
+| 2026-11-27 | Standalone report SQL lives in `seed/src/seed/sql/*.sql` (loaded by `seed.queries.sql(name)`); short/dynamic statements and API/worker queries stay inline or in SQLAlchemy Core | Files are runnable in psql and reviewable on their own; inline keeps dynamic SQL and its parameters together |
