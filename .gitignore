@@ -1,19 +1,51 @@
+# --- Python: virtualenv, bytecode, tool caches, build output
 .venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.env
-data/
+.coverage
+htmlcov/
+
+# --- Node / frontend (installed packages and builds)
 node_modules/
-dist/
-infra/terraform/.terraform/
+frontend/dist/
+
+# --- Generated data: synthetic CSVs are reproducible with `make seed`
+data/
+*.csv
+
+# --- Secrets and local env (keep the template)
+.env
+.env.*
+!.env.example
+
+# --- Terraform state and local vars
+infra/terraform/**/.terraform/
 *.tfstate
 *.tfstate.*
 *.tfvars
-.DS_Store
+.terraform.lock.hcl.bak
+crash.log
 
-# Archify skills: installed per project, not committed (see README)
+# --- Load-test / eval raw outputs (summaries are committed by hand)
+loadtest/out/
+eval/out/
+
+# --- Logs
+*.log
+
+# --- Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Archify skills: installed per project, not committed (see README)
 .claude/
 skills-lock.json
