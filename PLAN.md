@@ -40,8 +40,8 @@
 | Demo dataset | 200K users, ~4M directed connection rows |
 
 ### Known, accepted staleness (document in ARCHITECTURE.md)
-- A profile switching to private can still appear in **other** viewers' cached results for up to the cache TTL (60 s). Caches are keyed by viewer version, and a third party's edit doesn't bump every viewer's version.
-- Cursor pagination reads from a cached ranked list. If the cache expires mid-pagination, the list is recomputed and order can shift slightly.
+- Cursor pagination reads from a cached ranked list pinned to the index generation of page 1. If that entry expires mid-pagination (60 s), the list is recomputed and order can shift slightly.
+- (Resolved in P3: a profile edit or private flip used to stay visible in *other* viewers' caches until TTL. Cache keys now include the index generation `gen:index`, bumped by the indexer on every applied batch.)
 
 ## 2. Tech stack
 
@@ -202,7 +202,7 @@ For each candidate `c` and viewer `v`:
 ```
 social = 3.0*deg1 + 1.5*deg2 + 0.8*ln(1+mutuals)
        + 0.7*same_company + 0.5*same_school + 0.4*same_city + 0.3*pop
-gate   = 1 if text >= TEXT_FLOOR (0.3) else text / TEXT_FLOOR
+gate   = 1 if text >= TEXT_FLOOR (0.3) else 0
 score  = 1.0*text + gate * social
 ```
 - **Text-relevance gate:** social signals boost only candidates that actually match the query well. A weak fuzzy match (a friend named "Mario" for `maría`) can't outrank a strong exact match just for being a friend. The golden eval includes a case for this.
@@ -226,8 +226,9 @@ score  = 1.0*text + gate * social
 | `blk:{id}` | SET of ints | blocked either direction |
 | `feat:{id}` | HASH | company_id, school_id, city_id (viewer features) |
 | `ver:{id}` | INT | viewer cache version; `INCR` on any graph change |
-| `c:s:{viewer}:{ver}:{sha1(query+filters)}` | STRING (JSON) | ranked candidate list for search, TTL 60 s (pages are slices of it) |
-| `c:t:{viewer}:{ver}:{prefix}` | STRING (JSON) | typeahead cache, TTL 30 s |
+| `gen:index` | INT | index generation; `INCR` by the indexer after each applied batch |
+| `c:s:{viewer}:{ver}:{gen}:{sha1(query+filters)}` | STRING (JSON) | ranked candidate list for search, TTL 60 s (pages are slices of it; cursors pin `gen`) |
+| `c:t:{viewer}:{ver}:{gen}:{limit}:{prefix}` | STRING (JSON) | typeahead cache, TTL 30 s |
 | `pymk:{id}` / `pymk:r:{id}` | ZSET / HASH | PYMK results, TTL 24 h |
 | `pymk:stale` | SET | users needing lazy recompute |
 | `clicks:d:{yyyymmdd}` | ZSET | daily click counts, TTL 8 days |
@@ -325,7 +326,7 @@ make cloud-plan / cloud-up / cloud-deploy / cloud-seed / cloud-down   # see Sect
 ### Constraint
 This account is on the **AWS Free plan**. **Amazon MSK is a Paid-plan-only service**, so **Kafka runs self-hosted (KRaft, single broker) in Docker on the EC2 app host**. Everything else is managed. The ADR describes the prod path: MSK across 3 AZs.
 
-**Risk: other Free-plan restrictions are unverified.** Run an early **smoke test** (see phase P2.5): `terraform apply` of network + ElastiCache + OpenSearch only (the exact instance types below), confirm creation succeeds, then destroy. Cost: well under $1. **Requires Daniel's explicit yes.**
+**Risk: other Free-plan restrictions are unverified.** Run an early **smoke test** (see phase P3.5): `terraform apply` of network + ElastiCache + OpenSearch only (the exact instance types below), confirm creation succeeds, then destroy. Cost: well under $1. **Requires Daniel's explicit yes.**
 
 ### Topology
 ```
@@ -417,13 +418,13 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Event models, outbox writes in a shared unit-of-work helper, outbox-relay, topic init, indexer with external versioning, bootstrap-index, bootstrap-redis, graph-worker (connections/blocks/features, DB-truth reconciliation).
   **Done when:** PATCH a user → searchable change in < 5 s with one trace_id visible across api/relay/indexer logs (`make trace`). Replaying a topic from offset 0 changes nothing (idempotency test). Creating a connection updates `connection_count` in the index.
 
-- [ ] **P2.5 — AWS smoke test** *(Sat/Sun, ~30 min, needs Daniel's yes)*
-  Minimal Terraform: network + ElastiCache + OpenSearch with the planned instance types. Apply, confirm, destroy.
-  **Done when:** both services create successfully on the Free plan account (or alternatives are chosen and logged in Section 19).
-
-- [ ] **P3 — Search API** *(Sun)*
+- [x] **P3 — Search API** *(Sun)*
   Typeahead + search query builders, privacy filters, re-ranker (pure function + Redis feature fetch with pipelining, text gate), reasons, caching with versioned keys, cursor pagination, rate limit (client-IP helper), `debug=1`, synchronous block application.
   **Done when:** unit tests for ranking/query builder/client-IP pass; golden eval passes (each persona's expected top-1 for `maria`, plus the gate case); a block hides the user on the very next request; local p95 under SLO on 20K users.
+
+- [ ] **P3.5 — AWS smoke test** *(after P3, ~30 min, needs Daniel's yes)*
+  Minimal Terraform: network + ElastiCache + OpenSearch with the planned instance types. Apply, confirm, destroy.
+  **Done when:** both services create successfully on the Free plan account (or alternatives are chosen and logged in Section 19).
 
 - [ ] **P4 — PYMK and signals** *(Mon AM)*
   PYMK compute (event/lazy/batch), endpoints, signals-worker (daily click ZSETs → `pop:7d`), `search.events` emission from the API, `pop` in the re-rank.
@@ -465,7 +466,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 
 ## 18. Working agreements for Claude Code
 
-- Follow the phases in order. Don't jump ahead to the frontend or infra before P3 is green (P2.5 is the only exception: it's a risk check).
+- Follow the phases in order. Don't jump ahead to the frontend or infra before P3 is green (P3.5 is the only exception: it's a risk check).
 - Keep functions small and typed. Business logic (ranking, query building, PYMK scoring, event handling) goes in `packages/core` as pure, tested code.
 - Prefer boring, well-known libraries. No new infrastructure components without an ADR.
 - Every new behavior gets a test. Integration tests run against the compose stack (`pytest -m integration`).
@@ -488,8 +489,8 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Typeahead uses analyzed `match` with `operator: and` (+ fuzziness) instead of `multi_match` OR / raw `fuzzy` | Precision (`jose rodri` ≠ every José) and accent folding on fuzzy matches |
 | 2026-11-27 | Text-relevance gate on social boosts | Weak fuzzy matches shouldn't outrank exact matches just for being friends |
 | 2026-11-27 | Rate-limit key from `CloudFront-Viewer-Address` | Behind CloudFront the socket IP is always CloudFront's |
-| 2026-11-27 | AWS smoke test (P2.5) before Tuesday | Free-plan restrictions on ElastiCache/OpenSearch are unverified |
-| 2026-11-27 | Image pins: OpenSearch 3.3.2 (provisional), Kafka 4.1.2, Valkey 8.1, Postgres 16; uv `exclude-newer` two weeks back | No AWS CLI locally yet; confirm the OpenSearch version AWS offers in P2.5 and align |
+| 2026-11-27 | AWS smoke test (P3.5) before Tuesday | Free-plan restrictions on ElastiCache/OpenSearch are unverified |
+| 2026-11-27 | Image pins: OpenSearch 3.3.2 (provisional), Kafka 4.1.2, Valkey 8.1, Postgres 16; uv `exclude-newer` two weeks back | No AWS CLI locally yet; confirm the OpenSearch version AWS offers in P3.5 and align |
 | 2026-11-27 | `LOG_FORMAT` setting (auto/json/console); compose uses JSON | `make trace` greps JSON across services; host runs stay pretty |
 | 2026-11-27 | Host ports: Valkey on 6380, Kafka external listener on 29092 | Host 6379 was already in use |
 | 2026-11-27 | Costa Rican names: `es_MX` first names + a curated CR surname list | Faker has no `es_CR` locale |
@@ -508,3 +509,10 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Outbox rows pruned 1 day after publish | Keeps the table and its partial index small |
 | 2026-11-27 | Local workers run under `watchfiles` for auto-restart on code changes | Dev convenience; prod compose runs the plain command |
 | 2026-11-27 | `bootstrap-redis` FLUSHDBs by default | The backfill owns the keyspace; caches rebuild on demand |
+| 2026-11-27 | AWS smoke test moved from P2.5 to P3.5 (after search) | Daniel wants read endpoints working first; still well before Tuesday |
+| 2026-11-27 | P3 also adds `GET /v1/users/{id}` and `GET /v1/demo/personas` | Read endpoints to explore the data; personas list gives viewer ids for `X-Viewer-Id` |
+| 2026-11-27 | Text gate is a hard cut (social boost × 0 below `text_floor`) instead of proportional | Proportional still let a 0.1-text friend beat an exact-match stranger (2.10 vs 1.00); hard cut is simpler to explain |
+
+| 2026-11-27 | Cache keys include an index generation (`gen:index`, bumped per applied indexer batch); cursors pin the generation of page 1 | Without it, an edit stayed invisible in already-cached results for up to the TTL (breaks demo step 5). ADR 0006 must note: under constant writes at scale, bucket the generation per second |
+| 2026-11-27 | Measured locally (20K users, ~1% cache hits): typeahead p95 61 ms, search p95 124 ms; `make eval` 28/28 | P3 done-when; formal numbers come from k6 in P8 |
+| 2026-11-27 | `WATCHFILES_FORCE_POLLING` in local compose | Bind-mount file events don't reach the Docker VM on macOS, so hot reload never fired |

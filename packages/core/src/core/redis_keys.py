@@ -17,6 +17,8 @@ def ver(user_id: int) -> str:
     return f"ver:{user_id}"
 
 
+# Bumped by the indexer whenever documents change; part of every search/typeahead cache key.
+INDEX_GEN = "gen:index"
 PYMK_STALE = "pymk:stale"
 EVENTS_RECENT = "events:recent"
 EVENTS_RECENT_MAX = 50

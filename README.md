@@ -16,6 +16,25 @@ make test-integration
 make help        # all targets
 ```
 
+### Try search
+
+There is no login in the demo: the `X-Viewer-Id` header says **who is asking** ("view as").
+Results are personalized for that viewer, and private profiles only show to their connections.
+Personas are users 1-5; list them with `GET /v1/demo/personas`.
+
+```bash
+curl -s localhost:8000/v1/demo/personas                                    # viewer ids
+curl -s 'localhost:8000/v1/typeahead?q=maria' -H 'X-Viewer-Id: 1'          # ana's María #1
+curl -s 'localhost:8000/v1/typeahead?q=maria' -H 'X-Viewer-Id: 3'          # sofia's: a different one
+curl -s 'localhost:8000/v1/typeahead?q=maria&debug=1' -H 'X-Viewer-Id: 3'  # + timings, score breakdown
+curl -s 'localhost:8000/v1/search?q=backend%20engineer&city_id=2' -H 'X-Viewer-Id: 1'
+curl -s localhost:8000/v1/users/6 -H 'X-Viewer-Id: 1'                      # a profile, as ana sees it
+make eval    # golden relevance + privacy checks
+make bench   # quick latency check vs the SLOs
+```
+
+Interactive docs for every endpoint: http://localhost:8000/docs
+
 ### Try the write pipeline
 
 ```bash

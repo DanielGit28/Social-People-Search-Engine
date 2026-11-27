@@ -12,6 +12,8 @@ x-backend: &backend
     REDIS_URL: redis://valkey:6379/0
     OPENSEARCH_URL: http://opensearch:9200
     KAFKA_BOOTSTRAP: kafka:9092
+    # Bind-mount file events don't reach the Docker VM on macOS; poll so hot reload works.
+    WATCHFILES_FORCE_POLLING: "true"
   volumes:
     # Workspace packages are installed editable, so mounting sources enables hot reload.
     - ./packages:/app/packages
@@ -77,7 +79,7 @@ services:
       start_period: 15s
 
   opensearch:
-    # Provisional: match to the newest version Amazon OpenSearch Service offers (verify in P2.5).
+    # Provisional: match to the newest version Amazon OpenSearch Service offers (verify in P3.5).
     image: opensearchproject/opensearch:3.3.2
     environment:
       discovery.type: single-node
@@ -147,6 +149,7 @@ services:
     environment:
       <<: *backend-env
       SERVICE_NAME: api
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-600}  # `make bench` runs with 0 (off)
     command: ["uvicorn", "--factory", "api.main:build", "--host", "0.0.0.0", "--port", "8000",
               "--reload", "--reload-dir", "/app/packages", "--reload-dir", "/app/services"]
     ports: ["8000:8000"]

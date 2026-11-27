@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api import problems
 from api.middleware import TraceMiddleware
-from api.routes import writes
+from api.ratelimit import RateLimitMiddleware
+from api.routes import search, users, writes
 from core.clients import Clients, run_checks
 from core.config import Settings, get_settings
 from core.logs import configure_logging, get_logger
@@ -33,8 +34,12 @@ def create_app(settings: Settings | None = None, clients: Clients | None = None)
 
     app = FastAPI(title="People Search API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    # Starlette runs the last-added middleware first: trace wraps everything, incl. 429s.
+    app.add_middleware(RateLimitMiddleware)
     app.add_middleware(TraceMiddleware)
     problems.install(app)
+    app.include_router(search.router)
+    app.include_router(users.router)
     app.include_router(writes.router)
 
     @app.get("/health", tags=["ops"])

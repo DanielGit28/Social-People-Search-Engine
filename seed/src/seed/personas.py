@@ -51,7 +51,6 @@ class Persona:
     school: str
     city: str
     friends: FriendMix
-    blurb: str  # shown in the frontend persona switcher
 
 
 @dataclass(frozen=True)
@@ -72,28 +71,23 @@ PERSONAS: tuple[Persona, ...] = (
     Persona(
         "ana.backend", "Ana Castillo", "Senior Backend Engineer", "Kodama Labs",
         "Universidad Montecielo", "Heredia", FriendMix(company=25, school=15, city=12, random=8),
-        "Backend engineer at Kodama Labs, Heredia. Well connected at work.",
     ),
     Persona(
         "luis.design", "Luis Araya", "Product Designer", "Pura Vida Studio",
         "Escuela de Diseño Brisa", "San José", FriendMix(company=15, school=10, city=15, random=5),
-        "Designer at Pura Vida Studio, San José.",
     ),
     Persona(
         "sofia.data", "Sofía Restrepo", "Data Scientist", "Andes Analytics",
         "Universidad Altoverde", "Medellín", FriendMix(company=20, school=12, city=10, random=8),
-        "Data scientist at Andes Analytics, Medellín.",
     ),
     Persona(
         "marco.founder", "Marco Villalobos", "Founder & CEO", "Ceiba Ventures",
         "Universidad Montecielo", "San José",
         FriendMix(company=10, school=150, city=840, random=800),
-        "Founder of Ceiba Ventures. A hub: ~1,800 connections.",
     ),
     Persona(
         "newbie", "Nicolás Brenes", "Junior Mechatronics Engineer", "Volcán Robotics",
         "Instituto Tecnológico Irazú", "Cartago", FriendMix(),
-        "Just joined. Zero connections: shows cold-start suggestions.",
     ),
 )  # fmt: skip
 

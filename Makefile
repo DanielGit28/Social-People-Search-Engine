@@ -5,7 +5,7 @@ SEED ?= 42
 JOB := $(COMPOSE) run --rm --no-TTY seed
 SERVICES_LOG ?=
 
-.PHONY: help up down nuke logs ps tools build migrate seed seed-stats replay test test-integration lint fmt typecheck trace
+.PHONY: help up down nuke logs ps tools build migrate seed seed-stats replay eval bench test test-integration lint fmt typecheck trace
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
@@ -44,6 +44,14 @@ replay: ## Re-consume from offset 0 with a fresh group: make replay WORKER=index
 	@test -n "$(WORKER)" || (echo "usage: make replay WORKER=indexer|graph-worker" && exit 1)
 	$(COMPOSE) run --rm --no-deps -T $(WORKER) python -m workers $(WORKER) \
 		--group replay-$(WORKER)-$$(date +%s) --exit-when-idle 8
+
+eval: ## Golden relevance + privacy eval against the running API
+	uv run python eval/run.py
+
+bench: ## Quick local latency check vs SLOs (rate limit off during the run): make bench [N=3000]
+	RATE_LIMIT_PER_MIN=0 $(COMPOSE) up -d --wait api
+	uv run python eval/bench.py -n $(or $(N),3000); status=$$?; \
+		$(COMPOSE) up -d --wait api >/dev/null 2>&1; exit $$status
 
 test: ## Unit tests
 	uv run pytest

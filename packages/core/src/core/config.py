@@ -1,7 +1,7 @@
 """Typed settings loaded from environment variables (and `.env` locally)."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -30,6 +30,15 @@ class Settings(BaseSettings):
     consumer_batch_timeout_s: float = 0.25
     # "wait_for" makes index.applied mean "searchable" (honest freshness), at <=1 s per batch
     index_refresh: str = "wait_for"
+
+    # Search / ranking. RANKING_WEIGHTS is JSON, e.g. '{"deg1": 2.5, "text_floor": 0.4}'
+    ranking_weights: dict[str, Any] = {}
+    typeahead_cache_ttl_s: int = 30
+    search_cache_ttl_s: int = 60
+    # Fixed-window rate limit per client IP; 0 disables (load tests).
+    rate_limit_per_min: int = 600
+    # Behind CloudFront: take the client IP from CloudFront-Viewer-Address / X-Forwarded-For.
+    trust_proxy_headers: bool = False
 
 
 @lru_cache

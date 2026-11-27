@@ -11,6 +11,7 @@ from opensearchpy import OpenSearch, helpers
 from redis import Redis
 
 from core import feed
+from core import redis_keys as rk
 from core.config import Settings
 from core.events import TOPIC_USERS
 from core.logs import get_logger
@@ -47,6 +48,10 @@ class Indexer:
                 stale.add(int(item["_id"]))
             else:
                 raise RuntimeError(f"bulk index failed: {item}")
+        applied = len(docs) - len(stale)
+        if applied and self.redis is not None:
+            # New index generation: every cached search/typeahead result becomes unreachable.
+            self.redis.incr(rk.INDEX_GEN)
         entries = []
         for uid, r in latest.items():
             doc = docs.get(uid)
