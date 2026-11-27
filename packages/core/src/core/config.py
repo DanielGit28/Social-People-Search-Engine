@@ -23,6 +23,14 @@ class Settings(BaseSettings):
 
     readiness_timeout_s: float = 2.0
 
+    # Pipeline tuning
+    relay_batch_size: int = 500
+    relay_poll_interval_s: float = 0.1
+    consumer_batch_size: int = 200
+    consumer_batch_timeout_s: float = 0.25
+    # "wait_for" makes index.applied mean "searchable" (honest freshness), at <=1 s per batch
+    index_refresh: str = "wait_for"
+
 
 @lru_cache
 def get_settings() -> Settings:

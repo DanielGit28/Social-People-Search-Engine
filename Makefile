@@ -5,7 +5,7 @@ SEED ?= 42
 JOB := $(COMPOSE) run --rm --no-TTY seed
 SERVICES_LOG ?=
 
-.PHONY: help up down nuke logs ps tools build migrate seed seed-stats test test-integration lint fmt typecheck trace
+.PHONY: help up down nuke logs ps tools build migrate seed seed-stats replay test test-integration lint fmt typecheck trace
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
@@ -34,11 +34,16 @@ ps: ## Show service status
 migrate: ## Apply database migrations (alembic upgrade head)
 	$(JOB) alembic -c packages/core/alembic.ini upgrade head
 
-seed: migrate ## Generate + load synthetic data: make seed USERS=20000 [SEED=42]
+seed: migrate ## Generate + load + bootstrap index/Redis: make seed USERS=20000 [SEED=42]
 	$(JOB) python -m seed all --users $(USERS) --seed $(SEED) --out data/$(USERS)
 
 seed-stats: ## Print row counts, degree distribution, personas
 	$(JOB) python -m seed stats
+
+replay: ## Re-consume from offset 0 with a fresh group: make replay WORKER=indexer|graph-worker
+	@test -n "$(WORKER)" || (echo "usage: make replay WORKER=indexer|graph-worker" && exit 1)
+	$(COMPOSE) run --rm --no-deps -T $(WORKER) python -m workers $(WORKER) \
+		--group replay-$(WORKER)-$$(date +%s) --exit-when-idle 8
 
 test: ## Unit tests
 	uv run pytest

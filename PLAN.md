@@ -413,7 +413,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Alembic migrations (Section 4), generator (Section 12), COPY loader, personas, `eval/golden.yaml`.
   **Done when:** `make seed USERS=20000` loads in < 2 min; row counts and degree distribution printed; personas exist.
 
-- [ ] **P2 — Event pipeline and indexing** *(Sat PM)*
+- [x] **P2 — Event pipeline and indexing** *(Sat PM)*
   Event models, outbox writes in a shared unit-of-work helper, outbox-relay, topic init, indexer with external versioning, bootstrap-index, bootstrap-redis, graph-worker (connections/blocks/features, DB-truth reconciliation).
   **Done when:** PATCH a user → searchable change in < 5 s with one trace_id visible across api/relay/indexer logs (`make trace`). Replaying a topic from offset 0 changes nothing (idempotency test). Creating a connection updates `connection_count` in the index.
 
@@ -499,3 +499,12 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Persona friends exclude collision names and any Mari* first name; designated Marías/Mario are the only competitors | Makes the golden `maria` expectations deterministic |
 | 2026-11-27 | Measured: `make seed` 11 s at 20K, 95 s at 200K (local) | Well under the 2 min / 15 min targets |
 | 2026-11-27 | Standalone report SQL lives in `seed/src/seed/sql/*.sql` (loaded by `seed.queries.sql(name)`); short/dynamic statements and API/worker queries stay inline or in SQLAlchemy Core | Files are runnable in psql and reviewable on their own; inline keeps dynamic SQL and its parameters together |
+| 2026-11-27 | Workers are synchronous (confluent-kafka + sync psycopg pool/redis/opensearch); the API stays async | confluent-kafka is sync anyway; blocking loops are simpler and easier to reason about |
+| 2026-11-27 | Outbox payload stores the full event envelope (event_id, occurred_at, trace_id) | The relay forwards it verbatim; consumers get one schema |
+| 2026-11-27 | Indexer bulk writes use `refresh=wait_for` | `index.applied.freshness_ms` then means "searchable", not just "acknowledged". Measured p50 ~1.0 s, p95 ~1.8 s |
+| 2026-11-27 | Blocking also removes an existing connection (count/version bump + `connection.deleted`) | Matches user expectations; keeps graph and blocks disjoint |
+| 2026-11-27 | Write authz in the demo: edit only yourself; connect/disconnect/block only on your own behalf (`X-Viewer-Id`) | Minimal rules that keep the demo honest without real auth |
+| 2026-11-27 | Replay idempotency compares index docs+versions and `conn:/blk:/feat:` sets; `ver:*` excluded | Replays may bump cache versions (harmless cache invalidation) but must not change graph or index state |
+| 2026-11-27 | Outbox rows pruned 1 day after publish | Keeps the table and its partial index small |
+| 2026-11-27 | Local workers run under `watchfiles` for auto-restart on code changes | Dev convenience; prod compose runs the plain command |
+| 2026-11-27 | `bootstrap-redis` FLUSHDBs by default | The backfill owns the keyspace; caches rebuild on demand |

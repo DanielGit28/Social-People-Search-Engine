@@ -96,6 +96,52 @@ services:
       retries: 30
       start_period: 20s
 
+  kafka-init:
+    image: apache/kafka:4.1.2
+    depends_on:
+      kafka: { condition: service_healthy }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in users.changed connections.changed blocks.changed search.events; do
+          for name in "$$t" "$$t.dlq"; do
+            /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+              --topic "$$name" --partitions 6 --replication-factor 1 --config retention.ms=604800000
+          done
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+    restart: "no"
+
+  outbox-relay:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: outbox-relay
+    # watchfiles restarts the process when sources change (local dev only)
+    command: ["watchfiles", "--filter", "python", "python -m workers outbox-relay", "/app/packages", "/app/services"]
+    depends_on: &worker-deps
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+
+  indexer:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: indexer
+    command: ["watchfiles", "--filter", "python", "python -m workers indexer", "/app/packages", "/app/services"]
+    depends_on: *worker-deps
+
+  graph-worker:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: graph-worker
+    command: ["watchfiles", "--filter", "python", "python -m workers graph-worker", "/app/packages", "/app/services"]
+    depends_on: *worker-deps
+
   api:
     <<: *backend
     environment:

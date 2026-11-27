@@ -1,0 +1,137 @@
+"""Backfill path: load OpenSearch and Redis directly from Postgres.
+
+This is separate from the streaming path (outbox -> Kafka -> workers) on purpose: a full
+reload reads the source of truth in bulk instead of replaying history. Both write with the
+same document builder and the same external versions, so they can't disagree.
+"""
+
+import time
+from collections.abc import Iterator
+from typing import Any
+
+from opensearchpy import helpers
+from redis.typing import EncodableT, FieldT
+
+from core import redis_keys as rk
+from core.config import get_settings
+from core.logs import get_logger
+from core.search.admin import ensure_index, set_refresh_interval
+from core.search.documents import USER_DOCS_ALL, bulk_index_action, to_doc
+from core.search.index import ALIAS
+from core.sync_clients import make_opensearch, make_pool, make_redis
+
+log = get_logger(__name__)
+PROGRESS_EVERY = 50_000
+
+
+def _stream(sql: str, itersize: int = 5000) -> Iterator[dict[str, Any]]:
+    """Server-side cursor so 200K+ rows never sit in memory at once."""
+    pool = make_pool(get_settings(), max_size=1)
+    try:
+        with pool.connection() as conn, conn.cursor(name="bootstrap") as cur:
+            cur.itersize = itersize
+            cur.execute(sql)
+            yield from cur
+    finally:
+        pool.close()
+
+
+def bootstrap_index(recreate: bool = True) -> dict[str, Any]:
+    os = make_opensearch(get_settings())
+    start = time.perf_counter()
+    index = ensure_index(os, recreate=recreate)
+    set_refresh_interval(os, "-1")  # no refreshes during the bulk load
+    ok = conflicts = 0
+    try:
+        actions = (bulk_index_action(ALIAS, to_doc(row)) for row in _stream(USER_DOCS_ALL))
+        for success, item in helpers.streaming_bulk(
+            os, actions, chunk_size=2000, raise_on_error=False, max_retries=3
+        ):
+            if success:
+                ok += 1
+            elif next(iter(item.values())).get("status") == 409:
+                conflicts += 1  # same version already there (re-run without --recreate)
+            else:
+                raise RuntimeError(f"bulk index failed: {item}")
+            if (ok + conflicts) % PROGRESS_EVERY == 0:
+                log.info("bootstrap.index_progress", docs=ok + conflicts)
+    finally:
+        set_refresh_interval(os, "1s")
+    os.indices.refresh(index=ALIAS)
+    count = os.count(index=ALIAS)["count"]
+    result = {
+        "index": index,
+        "indexed": ok,
+        "conflicts": conflicts,
+        "count": count,
+        "seconds": round(time.perf_counter() - start, 1),
+    }
+    log.info("bootstrap.index_done", **result)
+    return result
+
+
+def bootstrap_redis(flush: bool = True) -> dict[str, Any]:
+    """conn:{id}, blk:{id} (both directions merged), feat:{id}. Pipelined in batches."""
+    redis = make_redis(get_settings())
+    start = time.perf_counter()
+    if flush:
+        redis.flushdb()  # bootstrap owns the whole keyspace; caches are rebuilt on demand
+    pipe = redis.pipeline(transaction=False)
+    queued = 0
+
+    def flush_pipe(force: bool = False) -> None:
+        nonlocal queued
+        if queued >= 5000 or (force and queued):
+            pipe.execute()
+            queued = 0
+
+    # Connections arrive ordered by user_id, so each user's set is sent in one SADD.
+    users_with_conns = 0
+    current: int | None = None
+    others: list[int] = []
+    for row in _stream("SELECT user_id, other_id FROM connections ORDER BY user_id", 20_000):
+        if row["user_id"] != current:
+            if current is not None:
+                pipe.sadd(rk.conn(current), *others)
+                queued += 1
+                users_with_conns += 1
+                flush_pipe()
+            current, others = row["user_id"], []
+        others.append(row["other_id"])
+    if current is not None:
+        pipe.sadd(rk.conn(current), *others)
+        queued += 1
+        users_with_conns += 1
+
+    blocks = 0
+    for row in _stream("SELECT blocker_id, blocked_id FROM blocks"):
+        pipe.sadd(rk.blk(row["blocker_id"]), row["blocked_id"])
+        pipe.sadd(rk.blk(row["blocked_id"]), row["blocker_id"])
+        queued += 2
+        blocks += 1
+        flush_pipe()
+
+    feats = 0
+    for row in _stream("SELECT id, company_id, school_id, city_id FROM users"):
+        mapping: dict[FieldT, EncodableT] = {
+            k: row[k] for k in ("company_id", "school_id", "city_id") if row[k] is not None
+        }
+        if mapping:
+            pipe.hset(rk.feat(row["id"]), mapping=mapping)
+            queued += 1
+            feats += 1
+            flush_pipe()
+        if feats % PROGRESS_EVERY == 0 and feats:
+            log.info("bootstrap.redis_progress", features=feats)
+    flush_pipe(force=True)
+
+    info = redis.info("memory")
+    result = {
+        "conn_sets": users_with_conns,
+        "blocks": blocks,
+        "feature_hashes": feats,
+        "used_memory_human": info.get("used_memory_human"),
+        "seconds": round(time.perf_counter() - start, 1),
+    }
+    log.info("bootstrap.redis_done", **result)
+    return result

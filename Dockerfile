@@ -9,6 +9,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages/core/pyproject.toml packages/core/
 COPY services/api/pyproject.toml services/api/
+COPY services/workers/pyproject.toml services/workers/
 COPY seed/pyproject.toml seed/
 RUN uv sync --frozen --no-dev --no-install-workspace
 

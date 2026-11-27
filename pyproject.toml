@@ -2,7 +2,7 @@
 name = "social-people-search"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["eulerphi-core", "eulerphi-api", "eulerphi-seed"]
+dependencies = ["eulerphi-core", "eulerphi-api", "eulerphi-workers", "eulerphi-seed"]
 
 [tool.uv]
 package = false
@@ -10,12 +10,13 @@ package = false
 exclude-newer = "2026-11-13T00:00:00Z"
 
 [tool.uv.workspace]
-members = ["packages/core", "services/api", "seed"]
+members = ["packages/core", "services/api", "services/workers", "seed"]
 
 [tool.uv.sources]
 eulerphi-core = { workspace = true }
 eulerphi-api = { workspace = true }
 eulerphi-seed = { workspace = true }
+eulerphi-workers = { workspace = true }
 
 [dependency-groups]
 dev = ["ruff>=0.8", "mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.24", "httpx>=0.28"]
@@ -29,8 +30,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
 [tool.mypy]
 python_version = "3.12"
-mypy_path = ["packages/core/src", "services/api/src", "seed/src"]
-files = ["packages/core/src", "packages/core/migrations", "services/api/src", "seed/src", "tests"]
+mypy_path = ["packages/core/src", "services/api/src", "services/workers/src", "seed/src"]
+files = ["packages/core/src", "packages/core/migrations", "services/api/src", "services/workers/src", "seed/src", "tests"]
 explicit_package_bases = true
 ignore_missing_imports = true
 check_untyped_defs = true

@@ -9,6 +9,7 @@ class FakeClients:
     def __init__(self, failing: set[str] | None = None) -> None:
         self.failing = failing or set()
         self.closed = False
+        self.engine = None
 
     def health_checks(self, timeout_s: float):
         def make(name: str):

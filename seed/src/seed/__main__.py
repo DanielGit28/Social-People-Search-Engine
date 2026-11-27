@@ -21,7 +21,11 @@ def main(argv: list[str] | None = None) -> int:
     ld = sub.add_parser("load", help="COPY CSVs into Postgres (truncates first)")
     ld.add_argument("--data", type=Path, default=Path("data"))
     sub.add_parser("stats", help="print counts, degree distribution, personas")
-    al = sub.add_parser("all", help="generate + load + stats")
+    bi = sub.add_parser("bootstrap-index", help="bulk-load OpenSearch from Postgres (backfill)")
+    bi.add_argument("--keep", action="store_true", help="don't recreate the index first")
+    br = sub.add_parser("bootstrap-redis", help="load conn:/blk:/feat: sets from Postgres")
+    br.add_argument("--keep", action="store_true", help="don't FLUSHDB first")
+    al = sub.add_parser("all", help="generate + load + bootstrap index/redis + stats")
     al.add_argument("--users", type=int, default=20_000)
     al.add_argument("--seed", type=int, default=42)
     al.add_argument("--out", type=Path, default=Path("data"))
@@ -32,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging("seed", settings.env, settings.log_level, json=json)
 
     # Imports deferred so `--help` stays instant.
-    from seed import generate, load, stats
+    from seed import bootstrap, generate, load, stats
 
     start = time.perf_counter()
     if args.cmd in ("generate", "all"):
@@ -45,6 +49,10 @@ def main(argv: list[str] | None = None) -> int:
         t = time.perf_counter()
         timings = load.load(data_dir)
         log.info("seed.loaded", seconds=round(time.perf_counter() - t, 1), **timings)
+    if args.cmd in ("bootstrap-index", "all"):
+        bootstrap.bootstrap_index(recreate=not getattr(args, "keep", False))
+    if args.cmd in ("bootstrap-redis", "all"):
+        bootstrap.bootstrap_redis(flush=not getattr(args, "keep", False))
     if args.cmd in ("stats", "all"):
         report = stats.collect()
         print(stats.render(report), flush=True)
