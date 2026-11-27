@@ -11,6 +11,7 @@ dependencies = [
   "redis>=5.2",
   "opensearch-py[async]>=2.7",
   "confluent-kafka>=2.6",
+  "alembic>=1.14",
 ]
 
 [build-system]

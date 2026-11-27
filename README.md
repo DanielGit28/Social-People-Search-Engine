@@ -10,6 +10,7 @@ Requirements: Docker (≈6 GB RAM for the VM), [uv](https://docs.astral.sh/uv/),
 uv sync          # dev environment for tests/lint
 make up          # postgres, valkey, kafka, opensearch, api — waits until healthy
 curl localhost:8000/ready
+make seed USERS=20000   # migrate + generate + COPY-load synthetic data (~10 s); prints stats
 make lint test   # lint + unit tests
 make test-integration
 make help        # all targets

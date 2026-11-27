@@ -409,7 +409,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   uv workspace, Dockerfile, docker-compose with all infra, `core` config + logging, FastAPI `/health` `/ready`, Makefile, ruff/pytest wired, CI-less but `make lint test` green. **Also verify Archify installs and renders a trivial diagram.**
   **Done when:** `make up` brings everything healthy, `/ready` returns all-green, and Archify produces a test diagram.
 
-- [ ] **P1 — Schema and synthetic data** *(Sat AM)*
+- [x] **P1 — Schema and synthetic data** *(Sat AM)*
   Alembic migrations (Section 4), generator (Section 12), COPY loader, personas, `eval/golden.yaml`.
   **Done when:** `make seed USERS=20000` loads in < 2 min; row counts and degree distribution printed; personas exist.
 
@@ -492,3 +492,9 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Image pins: OpenSearch 3.3.2 (provisional), Kafka 4.1.2, Valkey 8.1, Postgres 16; uv `exclude-newer` two weeks back | No AWS CLI locally yet; confirm the OpenSearch version AWS offers in P2.5 and align |
 | 2026-11-27 | `LOG_FORMAT` setting (auto/json/console); compose uses JSON | `make trace` greps JSON across services; host runs stay pretty |
 | 2026-11-27 | Host ports: Valkey on 6380, Kafka external listener on 29092 | Host 6379 was already in use |
+| 2026-11-27 | Costa Rican names: `es_MX` first names + a curated CR surname list | Faker has no `es_CR` locale |
+| 2026-11-27 | FKs on `connections`/`blocks` → `users` (CASCADE) + no-self CHECKs; `users.id` is an identity column, sequence moved past seeded ids | Integrity at the source of truth; `POST /v1/users` can mint ids |
+| 2026-11-27 | Seed runs in the backend image (`seed` compose job); CSVs in `data/<USERS>/` | Same path locally and on the cloud box; sizes don't overwrite each other |
+| 2026-11-27 | Measured graph: p50 degree 19, mean ~21, ~4.2M directed rows at 200K (plan said median ~15) | Hits the ~4M row target; kept |
+| 2026-11-27 | Persona friends exclude collision names and any Mari* first name; designated Marías/Mario are the only competitors | Makes the golden `maria` expectations deterministic |
+| 2026-11-27 | Measured: `make seed` 11 s at 20K, 95 s at 200K (local) | Well under the 2 min / 15 min targets |

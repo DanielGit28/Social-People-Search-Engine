@@ -9,10 +9,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages/core/pyproject.toml packages/core/
 COPY services/api/pyproject.toml services/api/
+COPY seed/pyproject.toml seed/
 RUN uv sync --frozen --no-dev --no-install-workspace
 
 COPY packages packages
 COPY services services
+COPY seed seed
 RUN uv sync --frozen --no-dev
 
 RUN useradd --create-home --uid 1000 app && chown -R app /app

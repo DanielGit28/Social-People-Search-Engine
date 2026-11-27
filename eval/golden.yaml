@@ -1,0 +1,63 @@
+# Golden relevance expectations, checked by `make eval` (built in P3).
+# Viewers and expected results are referenced by handle (stable across --users sizes).
+#
+# The headline property: the SAME query gives each persona a DIFFERENT top result,
+# because ranking adds social context on top of text relevance.
+
+distinct_top1:
+  # Every listed viewer's top-1 for this query must be a different person.
+  - query: maria
+    viewers: [ana.backend, luis.design, sofia.data, marco.founder, newbie]
+
+cases:
+  # --- same query, different social context -------------------------------------
+  - viewer: ana.backend
+    endpoint: typeahead
+    query: maria
+    expect_top1: maria.rodriguez.kodama
+    why: 1st-degree colleague at Kodama Labs with ~15 mutuals
+
+  - viewer: luis.design
+    endpoint: typeahead
+    query: maria
+    expect_top1: maria.rodriguez.puravida
+    why: 2nd degree, 10 mutuals, same company and school
+    # Text-relevance gate: luis's 1st-degree friend Mario Quesada (15 mutuals) only
+    # fuzzy-matches `maria`; he must not outrank an actual María.
+    expect_not_top1: [mario.quesada]
+
+  - viewer: sofia.data
+    endpoint: typeahead
+    query: maria
+    expect_top1: maria.rodriguez.andes
+    why: 2nd degree, 12 mutuals, same company in Medellín
+
+  - viewer: marco.founder
+    endpoint: typeahead
+    query: maria
+    expect_top1: maria.rodriguez.ceiba
+    why: 1st degree among ~1,800 connections
+
+  - viewer: newbie
+    endpoint: typeahead
+    query: maria
+    expect_top1: maria.rodriguez.volcan
+    why: zero graph; same company + school + city wins
+
+  # --- full-name and accent handling ---------------------------------------------
+  - viewer: sofia.data
+    endpoint: search
+    query: maria rodriguez
+    expect_top1: maria.rodriguez.andes
+    why: accent-insensitive full name, then social re-rank
+
+  - viewer: ana.backend
+    endpoint: typeahead
+    query: "maría rodríguez"
+    expect_top1: maria.rodriguez.kodama
+    why: accented input behaves like unaccented input
+
+  # --- privacy ------------------------------------------------------------------
+  # Expanded by the eval script at run time (needs DB lookups):
+  # - a private profile is absent for a non-connection and present for a 1st-degree one
+  # - a blocked user (either direction) is absent from every result

@@ -1,8 +1,11 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
+USERS ?= 20000
+SEED ?= 42
+JOB := $(COMPOSE) run --rm --no-TTY seed
 SERVICES_LOG ?=
 
-.PHONY: help up down nuke logs ps tools build test test-integration lint fmt typecheck trace
+.PHONY: help up down nuke logs ps tools build migrate seed seed-stats test test-integration lint fmt typecheck trace
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
@@ -28,6 +31,15 @@ logs: ## Tail logs (SERVICES_LOG="api indexer" to filter)
 ps: ## Show service status
 	$(COMPOSE) ps
 
+migrate: ## Apply database migrations (alembic upgrade head)
+	$(JOB) alembic -c packages/core/alembic.ini upgrade head
+
+seed: migrate ## Generate + load synthetic data: make seed USERS=20000 [SEED=42]
+	$(JOB) python -m seed all --users $(USERS) --seed $(SEED) --out data/$(USERS)
+
+seed-stats: ## Print row counts, degree distribution, personas
+	$(JOB) python -m seed stats
+
 test: ## Unit tests
 	uv run pytest
 
@@ -37,10 +49,10 @@ test-integration: ## Integration tests against the running stack
 lint: ## Lint, format check, typecheck
 	uv run ruff check .
 	uv run ruff format --check .
-	uv run mypy packages services tests
+	uv run mypy
 
 typecheck: ## mypy only
-	uv run mypy packages services tests
+	uv run mypy
 
 fmt: ## Auto-format and fix lint
 	uv run ruff format .
