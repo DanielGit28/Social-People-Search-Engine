@@ -1,0 +1,52 @@
+.DEFAULT_GOAL := help
+COMPOSE := docker compose
+SERVICES_LOG ?=
+
+.PHONY: help up down nuke logs ps tools build test test-integration lint fmt typecheck trace
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
+
+up: ## Build and start the full local stack, waiting until healthy
+	$(COMPOSE) up -d --build --wait
+
+down: ## Stop the stack (keeps data volumes)
+	$(COMPOSE) down
+
+nuke: ## Stop the stack AND delete all local data volumes
+	$(COMPOSE) down -v
+
+tools: ## Start optional UIs: OpenSearch Dashboards :5601, Kafka UI :8080
+	$(COMPOSE) --profile tools up -d
+
+build: ## Build the backend image
+	$(COMPOSE) build
+
+logs: ## Tail logs (SERVICES_LOG="api indexer" to filter)
+	$(COMPOSE) logs -f --tail=100 $(SERVICES_LOG)
+
+ps: ## Show service status
+	$(COMPOSE) ps
+
+test: ## Unit tests
+	uv run pytest
+
+test-integration: ## Integration tests against the running stack
+	uv run pytest -m integration
+
+lint: ## Lint, format check, typecheck
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run mypy packages services tests
+
+typecheck: ## mypy only
+	uv run mypy packages services tests
+
+fmt: ## Auto-format and fix lint
+	uv run ruff format .
+	uv run ruff check . --fix
+
+trace: ## Show every log line for one trace across services: make trace ID=<trace_id>
+	@test -n "$(ID)" || (echo "usage: make trace ID=<trace_id>" && exit 1)
+	@$(COMPOSE) logs --no-color --no-log-prefix 2>/dev/null | grep -F '"trace_id": "$(ID)"' \
+		| python3 -c 'import sys,json; [print(l, end="") for l in sorted(sys.stdin, key=lambda l: json.loads(l).get("ts",""))]'

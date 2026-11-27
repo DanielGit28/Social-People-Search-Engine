@@ -1,0 +1,59 @@
+"""FastAPI application factory."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from api.middleware import TraceMiddleware
+from core.clients import Clients, run_checks
+from core.config import Settings, get_settings
+from core.logs import configure_logging, get_logger
+
+log = get_logger(__name__)
+
+
+def create_app(settings: Settings | None = None, clients: Clients | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.clients = clients or Clients.from_settings(settings)
+        log.info("api.started", env=settings.env)
+        yield
+        await app.state.clients.close()
+        log.info("api.stopped")
+
+    app = FastAPI(title="People Search API", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.add_middleware(TraceMiddleware)
+
+    @app.get("/health", tags=["ops"])
+    async def health() -> dict[str, str]:
+        """Liveness: the process is up and serving."""
+        return {"status": "ok"}
+
+    @app.get("/ready", tags=["ops"])
+    async def ready(request: Request) -> JSONResponse:
+        """Readiness: every dependency answers."""
+        timeout = settings.readiness_timeout_s
+        checks = request.app.state.clients.health_checks(timeout)
+        results = await run_checks(checks, timeout)
+        ok = all(v == "ok" for v in results.values())
+        if not ok:
+            log.warning("ready.failed", checks=results)
+        return JSONResponse(
+            {"status": "ok" if ok else "degraded", "checks": results},
+            status_code=200 if ok else 503,
+        )
+
+    return app
+
+
+def build() -> FastAPI:
+    """Uvicorn entrypoint (`--factory api.main:build`)."""
+    settings = get_settings()
+    json = None if settings.log_format == "auto" else settings.log_format == "json"
+    configure_logging(settings.service_name, settings.env, settings.log_level, json=json)
+    return create_app(settings)

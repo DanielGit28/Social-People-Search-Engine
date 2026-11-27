@@ -1,0 +1,43 @@
+[project]
+name = "social-people-search"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["eulerphi-core", "eulerphi-api"]
+
+[tool.uv]
+package = false
+# Only resolve releases at least two weeks old (supply-chain hygiene).
+exclude-newer = "2026-11-13T00:00:00Z"
+
+[tool.uv.workspace]
+members = ["packages/core", "services/api"]
+
+[tool.uv.sources]
+eulerphi-core = { workspace = true }
+eulerphi-api = { workspace = true }
+
+[dependency-groups]
+dev = ["ruff>=0.8", "mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.24", "httpx>=0.28"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not integration'"
+markers = ["integration: requires the docker compose stack (make up)"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "api", "workers", "seed"]

@@ -489,3 +489,6 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Text-relevance gate on social boosts | Weak fuzzy matches shouldn't outrank exact matches just for being friends |
 | 2026-11-27 | Rate-limit key from `CloudFront-Viewer-Address` | Behind CloudFront the socket IP is always CloudFront's |
 | 2026-11-27 | AWS smoke test (P2.5) before Tuesday | Free-plan restrictions on ElastiCache/OpenSearch are unverified |
+| 2026-11-27 | Image pins: OpenSearch 3.3.2 (provisional), Kafka 4.1.2, Valkey 8.1, Postgres 16; uv `exclude-newer` two weeks back | No AWS CLI locally yet; confirm the OpenSearch version AWS offers in P2.5 and align |
+| 2026-11-27 | `LOG_FORMAT` setting (auto/json/console); compose uses JSON | `make trace` greps JSON across services; host runs stay pretty |
+| 2026-11-27 | Host ports: Valkey on 6380, Kafka external listener on 29092 | Host 6379 was already in use |
