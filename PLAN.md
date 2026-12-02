@@ -430,7 +430,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   PYMK compute (event/lazy/batch), endpoints, signals-worker (daily click ZSETs → `pop:7d`), `search.events` emission from the API, `pop` in the re-rank.
   **Done when:** connecting two personas updates both PYMK lists in < 60 s; `newbie` gets cold-start suggestions; clicks change `pop:7d`.
 
-- [ ] **P5 — Frontend** *(Mon PM)*
+- [x] **P5 — Frontend** *(Mon PM)*
   Persona switcher; search bar with typeahead dropdown; result cards (initials avatar, name, headline, degree badge, mutuals, reasons); filter sidebar; PYMK panel with Connect; profile drawer with Edit; Debug drawer (timings, score breakdown, trace_id); Live pipeline feed (polls `/v1/debug/recent-events`). Clean, minimal, responsive.
   **Done when:** the full demo script (Section 17) works locally end to end.
 
@@ -532,3 +532,9 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-12-02 | `ranking.explain` and `normalize_pop` shared by search and PYMK; `to_candidates`/`to_item` moved to `core.search.results` | Same reasons wording and pop scaling everywhere |
 | 2026-12-02 | Measured locally (20K users): PYMK read from stored list ~30–50 ms; lazy recompute for the hub (`marco.founder`, ~1,800 conns) 311 ms; `bootstrap-pymk` for 5 personas 4.6 s; connection → both users' PYMK recomputed by the graph-worker within seconds (test SLO 60 s); `make eval` 28/28 | P4 done-when |
 | 2026-12-02 | `test_cache_hit_then_invalidated_by_graph_change` retries the back-to-back pair | Trailing events from earlier tests can bump `gen:index` between the two calls (a correct miss); flaked once in the full suite |
+| 2026-12-02 | Frontend: Vite 8 + React 19 + TS 7 + Tailwind 4, no component library; `lucide-react` icons only. Same-origin `/v1` (Vite proxy locally, CloudFront in the cloud) | No CORS, no API URL baked into the build; boring, small dependency set (81 KB gzipped JS) |
+| 2026-12-02 | P5 backend support: `GET /v1/debug/recent-events`, `GET /v1/reference/{companies,schools,cities}` (profile editor pickers), search `facets` over the whole ranked list + `company_id/school_id/city_id` on items, `query_hash` on search/typeahead (for click signals) | The filter sidebar needs ids and counts; the edit form needs a company picker (demo step 5) |
+| 2026-12-02 | UI catches up after writes by re-reading at 1.2 / 3 / 6 s (latest state via a ref; cancelled on viewer switch) instead of polling | Writes are eventually consistent through the pipeline; an e2e run caught stale timers overwriting a newer viewer's results |
+| 2026-12-02 | UI always requests `debug=1` and sends impressions for the top 10 of each search, clicks on open | The Debug panel is part of the demo; impressions/clicks feed `search.events` |
+| 2026-12-02 | `make redis-rebuild` | Valkey isn't persisted locally; a Docker restart empties it (graph state + persona PYMK rebuilt from Postgres) |
+| 2026-12-02 | Verified the Section 17 demo end to end in Edge (Playwright, scratch script) on 20K users: cache miss→hit, different María per persona, Connect → feed → PYMK refresh, edit indexed ~1.0 s after write, block gone on next request; mobile 390 px layout | P5 done-when |

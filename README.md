@@ -8,13 +8,16 @@ Requirements: Docker (≈6 GB RAM for the VM), [uv](https://docs.astral.sh/uv/),
 
 ```bash
 uv sync          # dev environment for tests/lint
-make up          # postgres, valkey, kafka, opensearch, api — waits until healthy
+make up          # postgres, valkey, kafka, opensearch, api, workers, frontend — waits until healthy
 curl localhost:8000/ready
-make seed USERS=20000   # migrate + generate + COPY-load + bootstrap OpenSearch & Redis (~15 s)
+make seed USERS=20000   # migrate + generate + COPY-load + bootstrap OpenSearch, Redis, persona PYMK (~30 s)
+open http://localhost:5173   # the app: "view as" a persona, search, PYMK, Pipeline + Debug panels
 make lint test   # lint + unit tests
 make test-integration
 make help        # all targets
 ```
+
+Valkey isn't persisted locally (it only holds state derived from Postgres). After Docker restarts, run `make redis-rebuild`.
 
 ### Try search
 

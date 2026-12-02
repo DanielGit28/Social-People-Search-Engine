@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from api import problems
 from api.middleware import TraceMiddleware
 from api.ratelimit import RateLimitMiddleware
-from api.routes import pymk, search, signals, users, writes
+from api.routes import meta, pymk, search, signals, users, writes
 from core.clients import Clients, run_checks
 from core.config import Settings, get_settings
 from core.logs import configure_logging, get_logger
@@ -56,6 +56,7 @@ def create_app(settings: Settings | None = None, clients: Clients | None = None)
     app.include_router(writes.router)
     app.include_router(pymk.router)
     app.include_router(signals.router)
+    app.include_router(meta.router)
 
     @app.get("/health", tags=["ops"])
     async def health() -> dict[str, str]:

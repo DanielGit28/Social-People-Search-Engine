@@ -19,7 +19,7 @@ from core.logs import get_logger
 from core.ranking import Candidate, Ranked, Weights, rank
 from core.search import queries
 from core.search.index import ALIAS
-from core.search.results import to_candidates, to_item
+from core.search.results import facets, to_candidates, to_item
 
 log = get_logger(__name__)
 MAX_SEARCH_RESULTS = queries.SEARCH_CANDIDATES
@@ -118,7 +118,13 @@ class SearchService:
             await self.redis.set(key, json.dumps(items), ex=self.settings.typeahead_cache_ttl_s)
         timings = timer.result()
         self._log("typeahead.completed", viewer_id, q, {}, cache_hit, timings, len(items))
-        return {"query": q, "items": items, "cache_hit": cache_hit, "timings": timings}
+        return {
+            "query": q,
+            "query_hash": query_hash(q),
+            "items": items,
+            "cache_hit": cache_hit,
+            "timings": timings,
+        }
 
     async def search(
         self,
@@ -155,9 +161,11 @@ class SearchService:
         self._log("search.completed", viewer_id, q, active, cache_hit, timings, len(page))
         return {
             "query": q,
+            "query_hash": query_hash(q),
             "filters": active,
             "items": page,
             "total": len(ranked_items),
+            "facets": facets(ranked_items),
             "next_cursor": next_cursor,
             "cache_hit": cache_hit,
             "timings": timings,

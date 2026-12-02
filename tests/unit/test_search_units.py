@@ -66,3 +66,39 @@ def test_normalize_query_for_cache_keys():
 )
 def test_client_ip(headers, peer, trust, expected):
     assert client_ip(headers, peer, trust) == expected
+
+
+def test_facets_count_whole_list_most_common_first():
+    from core.search.results import facets
+
+    items = [
+        {
+            "company_id": 1,
+            "company": "Kodama",
+            "school_id": None,
+            "school": None,
+            "city_id": 9,
+            "city": "Heredia",
+        },
+        {
+            "company_id": 2,
+            "company": "Andes",
+            "school_id": 5,
+            "school": "UCR",
+            "city_id": 9,
+            "city": "Heredia",
+        },
+        {
+            "company_id": 1,
+            "company": "Kodama",
+            "school_id": 5,
+            "school": "UCR",
+            "city_id": 8,
+            "city": "Alajuela",
+        },
+    ]
+    f = facets(items, per_dimension=1)
+    assert f["company"] == [{"id": 1, "name": "Kodama", "count": 2}]
+    assert f["school"] == [{"id": 5, "name": "UCR", "count": 2}]
+    assert f["city"] == [{"id": 9, "name": "Heredia", "count": 2}]
+    assert facets([])["company"] == []

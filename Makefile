@@ -5,7 +5,7 @@ SEED ?= 42
 JOB := $(COMPOSE) run --rm --no-TTY seed
 SERVICES_LOG ?=
 
-.PHONY: help up down nuke logs ps tools build migrate seed seed-stats replay eval bench test test-integration lint fmt typecheck trace
+.PHONY: help up down nuke logs ps tools build migrate seed redis-rebuild seed-stats replay eval bench test test-integration lint fmt typecheck trace web-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
@@ -37,6 +37,10 @@ migrate: ## Apply database migrations (alembic upgrade head)
 seed: migrate ## Generate + load + bootstrap index/Redis: make seed USERS=20000 [SEED=42]
 	$(JOB) python -m seed all --users $(USERS) --seed $(SEED) --out data/$(USERS)
 
+redis-rebuild: ## Rebuild Redis graph state + persona PYMK from Postgres (Valkey isn't persisted locally)
+	$(JOB) python -m seed bootstrap-redis
+	$(JOB) python -m seed bootstrap-pymk
+
 seed-stats: ## Print row counts, degree distribution, personas
 	$(JOB) python -m seed stats
 
@@ -52,6 +56,9 @@ bench: ## Quick local latency check vs SLOs (rate limit off during the run): mak
 	RATE_LIMIT_PER_MIN=0 $(COMPOSE) up -d --wait api
 	uv run python eval/bench.py -n $(or $(N),3000); status=$$?; \
 		$(COMPOSE) up -d --wait api >/dev/null 2>&1; exit $$status
+
+web-build: ## Typecheck + production build of the frontend (frontend/dist, for S3)
+	cd frontend && npm ci --no-audit --no-fund && npm run build
 
 test: ## Unit tests
 	uv run pytest
