@@ -62,8 +62,15 @@ def test_cache_hit_then_invalidated_by_graph_change():
     name = token()
     target, viewer = new_user(full_name=f"{name} Gamma"), new_user()
     wait_until(lambda: target in ids(viewer, name) and doc(viewer))  # both users indexed
-    first, second = items(viewer, name), items(viewer, name)
-    assert second["cache_hit"] is True and second["items"] == first["items"]
+
+    # Back-to-back identical requests hit the cache. Retried because trailing pipeline events
+    # (e.g. from earlier tests) can bump gen:index / ver:{viewer} between the two calls, which
+    # correctly yields a miss.
+    def cache_hit() -> bool:
+        first, second = items(viewer, name), items(viewer, name)
+        return bool(second["cache_hit"] and second["items"] == first["items"])
+
+    wait_until(cache_hit)
     api("POST", "/v1/connections", viewer=viewer, json={"user_id": viewer, "other_id": target})
     wait_until(lambda: items(viewer, name)["items"][0]["degree"] == 1)  # new ver -> fresh result
 

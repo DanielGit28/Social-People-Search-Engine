@@ -67,8 +67,16 @@ class Ranked:
     breakdown: dict[str, float]
 
 
-def _same(a: int | None, b: int | None) -> bool:
+def same(a: int | None, b: int | None) -> bool:
     return a is not None and a == b
+
+
+def normalize_pop(raw: list[float]) -> list[float]:
+    """Click popularity -> [0, 1]: log-scaled, divided by the max within the candidate set."""
+    top = max(raw, default=0.0)
+    if top <= 0:
+        return [0.0] * len(raw)
+    return [math.log1p(max(p, 0.0)) / math.log1p(top) for p in raw]
 
 
 def rank(
@@ -85,9 +93,9 @@ def _score(viewer: Viewer, c: Candidate, top_text: float, w: Weights, max_reason
     text = c.raw_text_score / top_text if top_text > 0 else 0.0
     deg1 = c.is_deg1
     deg2 = not deg1 and c.mutuals > 0
-    same_company = _same(viewer.company_id, c.company_id)
-    same_school = _same(viewer.school_id, c.school_id)
-    same_city = _same(viewer.city_id, c.city_id)
+    same_company = same(viewer.company_id, c.company_id)
+    same_school = same(viewer.school_id, c.school_id)
+    same_city = same(viewer.city_id, c.city_id)
 
     parts = {
         "deg1": w.deg1 * deg1,
@@ -109,12 +117,12 @@ def _score(viewer: Viewer, c: Candidate, top_text: float, w: Weights, max_reason
         candidate=c,
         score=round(score, 4),
         degree=1 if deg1 else (2 if deg2 else None),
-        reasons=_reasons(c, parts, deg1, same_company, same_school, same_city)[:max_reasons],
+        reasons=explain(c, parts, deg1, same_company, same_school, same_city)[:max_reasons],
         breakdown=breakdown,
     )
 
 
-def _reasons(
+def explain(
     c: Candidate,
     parts: dict[str, float],
     deg1: bool,
@@ -122,18 +130,20 @@ def _reasons(
     same_school: bool,
     same_city: bool,
 ) -> list[str]:
-    """Human-readable reasons, strongest contribution first."""
+    """Human-readable reasons, strongest contribution first. Shared with PYMK (core.pymk);
+    `parts` may omit features a scorer doesn't use."""
     options: list[tuple[float, str]] = []
     if deg1:
-        options.append((parts["deg1"], "1st degree connection"))
+        options.append((parts.get("deg1", 0.0), "1st degree connection"))
     if c.mutuals:
         noun = "connection" if c.mutuals == 1 else "connections"
-        options.append((parts["mutuals"] + parts["deg2"], f"{c.mutuals} mutual {noun}"))
+        weight = parts.get("mutuals", 0.0) + parts.get("deg2", 0.0)
+        options.append((weight, f"{c.mutuals} mutual {noun}"))
     if same_company and c.company_name:
-        options.append((parts["same_company"], f"Also at {c.company_name}"))
+        options.append((parts.get("same_company", 0.0), f"Also at {c.company_name}"))
     if same_school and c.school_name:
-        options.append((parts["same_school"], f"Studied at {c.school_name}"))
+        options.append((parts.get("same_school", 0.0), f"Studied at {c.school_name}"))
     if same_city and c.city_name:
-        options.append((parts["same_city"], f"Near you ({c.city_name})"))
+        options.append((parts.get("same_city", 0.0), f"Near you ({c.city_name})"))
     options.sort(key=lambda o: -o[0])
     return [text for _, text in options]

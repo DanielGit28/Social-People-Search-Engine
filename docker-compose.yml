@@ -144,6 +144,14 @@ services:
     command: ["watchfiles", "--filter", "python", "python -m workers graph-worker", "/app/packages", "/app/services"]
     depends_on: *worker-deps
 
+  signals-worker:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: signals-worker
+    command: ["watchfiles", "--filter", "python", "python -m workers signals-worker", "/app/packages", "/app/services"]
+    depends_on: *worker-deps
+
   api:
     <<: *backend
     environment:

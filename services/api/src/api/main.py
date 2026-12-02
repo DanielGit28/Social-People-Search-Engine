@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,12 +11,23 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from api import problems
 from api.middleware import TraceMiddleware
 from api.ratelimit import RateLimitMiddleware
-from api.routes import search, users, writes
+from api.routes import pymk, search, signals, users, writes
 from core.clients import Clients, run_checks
 from core.config import Settings, get_settings
 from core.logs import configure_logging, get_logger
 
 log = get_logger(__name__)
+
+
+async def _close_lazy(app: FastAPI) -> None:
+    """Clients created on first use by api.deps (PYMK engine, signals producer)."""
+    producer = getattr(app.state, "producer", None)
+    if producer is not None:
+        await asyncio.to_thread(producer.flush, 3)
+    engine = getattr(app.state, "pymk", None)
+    if engine is not None:
+        engine.redis.close()
+        engine.os.close()
 
 
 def create_app(settings: Settings | None = None, clients: Clients | None = None) -> FastAPI:
@@ -29,6 +41,7 @@ def create_app(settings: Settings | None = None, clients: Clients | None = None)
         )
         log.info("api.started", env=settings.env)
         yield
+        await _close_lazy(app)
         await app.state.clients.close()
         log.info("api.stopped")
 
@@ -41,6 +54,8 @@ def create_app(settings: Settings | None = None, clients: Clients | None = None)
     app.include_router(search.router)
     app.include_router(users.router)
     app.include_router(writes.router)
+    app.include_router(pymk.router)
+    app.include_router(signals.router)
 
     @app.get("/health", tags=["ops"])
     async def health() -> dict[str, str]:

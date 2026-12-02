@@ -18,7 +18,7 @@ def service(request: Request) -> SearchService:
 Service = Annotated[SearchService, Depends(service)]
 
 
-def _shape(result: dict[str, Any], debug: bool, request: Request) -> dict[str, Any]:
+def shape(result: dict[str, Any], debug: bool, request: Request) -> dict[str, Any]:
     if debug:
         result["trace_id"] = getattr(request.state, "trace_id", None)
         return result
@@ -38,7 +38,7 @@ async def typeahead(
     debug: Annotated[int, Query(ge=0, le=1)] = 0,
 ) -> dict[str, Any]:
     """As-you-type people lookup: prefix, typo-tolerant, accent-insensitive, personalized."""
-    return _shape(await svc.typeahead(viewer, q, limit), bool(debug), request)
+    return shape(await svc.typeahead(viewer, q, limit), bool(debug), request)
 
 
 @router.get("/search")
@@ -60,4 +60,4 @@ async def search(
     filters = {"company_id": company_id, "school_id": school_id, "city_id": city_id}
     result = await svc.search(viewer, q, filters, cursor, limit)
     result["mode"] = "keyword"
-    return _shape(result, bool(debug), request)
+    return shape(result, bool(debug), request)

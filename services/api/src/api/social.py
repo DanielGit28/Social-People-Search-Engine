@@ -1,12 +1,11 @@
 """Social features from Redis, each fetched in ONE pipelined round trip."""
 
-import math
 from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
 
 from core import redis_keys as rk
-from core.ranking import Viewer
+from core.ranking import Viewer, normalize_pop
 
 MUTUALS_LIMIT = 1000  # SINTERCARD LIMIT: bounds the cost for hub users
 
@@ -59,9 +58,6 @@ class SocialFeatures:
     pop: list[float]
 
 
-POP_KEY = "pop:7d"
-
-
 async def social_features(redis: Redis, viewer_id: int | None, ids: list[int]) -> SocialFeatures:
     if not ids:
         return SocialFeatures([], [], [])
@@ -71,12 +67,10 @@ async def social_features(redis: Redis, viewer_id: int | None, ids: list[int]) -
         pipe.smismember(me, ids)
         for c in ids:
             pipe.sintercard(2, [me, rk.conn(c)], limit=MUTUALS_LIMIT)
-    pipe.zmscore(POP_KEY, ids)  # type: ignore[arg-type]
+    pipe.zmscore(rk.POP_7D, ids)  # type: ignore[arg-type]
     results = await pipe.execute()
 
-    raw_pop = [float(p or 0.0) for p in results[-1]]
-    top = max(raw_pop, default=0.0)
-    pop = [math.log1p(p) / math.log1p(top) if top > 0 else 0.0 for p in raw_pop]
+    pop = normalize_pop([float(p or 0.0) for p in results[-1]])
     if viewer_id is None:
         return SocialFeatures([False] * len(ids), [0] * len(ids), pop)
     deg1 = [bool(x) for x in results[0]]

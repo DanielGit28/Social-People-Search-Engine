@@ -33,8 +33,12 @@ class Settings(BaseSettings):
 
     # Search / ranking. RANKING_WEIGHTS is JSON, e.g. '{"deg1": 2.5, "text_floor": 0.4}'
     ranking_weights: dict[str, Any] = {}
+    # PYMK_WEIGHTS is JSON too, e.g. '{"mutuals": 1.2, "same_school": 0.5}'
+    pymk_weights: dict[str, Any] = {}
     typeahead_cache_ttl_s: int = 30
     search_cache_ttl_s: int = 60
+    # signals-worker: how often pop:7d is rebuilt from the daily click ZSETs
+    pop_rebuild_interval_s: float = 60.0
     # Fixed-window rate limit per client IP; 0 disables (load tests).
     rate_limit_per_min: int = 600
     # Behind CloudFront: take the client IP from CloudFront-Viewer-Address / X-Forwarded-For.

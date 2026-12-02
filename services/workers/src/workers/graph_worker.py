@@ -3,8 +3,12 @@
 Events are treated as "pair X changed" / "user X changed" notifications; the handler reads
 the CURRENT truth from Postgres and applies it, so duplicates, replays and reordering all
 converge to the database state by construction.
+
+After a connection change it also recomputes PYMK for both users (event-driven) and marks
+their friends' lists stale (recomputed lazily on read).
 """
 
+import time
 from typing import Any
 
 from psycopg import Connection
@@ -12,10 +16,13 @@ from psycopg.rows import DictRow
 from redis import Redis
 
 from core import feed, graph
+from core import redis_keys as rk
 from core.config import Settings
 from core.events import TOPIC_BLOCKS, TOPIC_CONNECTIONS, TOPIC_USERS
 from core.logs import get_logger
-from core.sync_clients import DictPool, make_pool, make_redis
+from core.pymk import PymkWeights
+from core.pymk_engine import PymkEngine
+from core.sync_clients import DictPool, make_opensearch, make_pool, make_redis
 from workers.runtime import Received, Runner
 
 log = get_logger(__name__)
@@ -43,8 +50,8 @@ def _pair(payload: dict[str, Any], x: str, y: str) -> tuple[int, int]:
 
 
 class GraphWorker:
-    def __init__(self, pool: DictPool, redis: Redis) -> None:
-        self.pool, self.redis = pool, redis
+    def __init__(self, pool: DictPool, redis: Redis, pymk: PymkEngine | None = None) -> None:
+        self.pool, self.redis, self.pymk = pool, redis, pymk
 
     def handle(self, batch: list[Received]) -> None:
         conn_pairs: dict[tuple[int, int], Received] = {}
@@ -80,6 +87,8 @@ class GraphWorker:
         pipe.execute()
 
         entries = []
+        if conn_pairs:
+            entries += self._refresh_pymk(conn_pairs)
         for r, key, state in applied:
             log.info(
                 "graph.applied",
@@ -100,8 +109,31 @@ class GraphWorker:
         except Exception as exc:
             log.warning("feed.push_failed", error=str(exc))
 
+    def _refresh_pymk(self, pairs: dict[tuple[int, int], Received]) -> list[str]:
+        """Best effort: graph state is already applied, so a PYMK failure must not fail (and
+        replay) the batch. Affected users are marked stale and recompute lazily instead."""
+        if self.pymk is None:
+            return []
+        start = time.perf_counter()
+        users = sorted({u for pair in pairs for u in pair})
+        try:
+            self.pymk.on_connection_change(list(pairs))
+        except Exception as exc:
+            log.warning("pymk.event_recompute_failed", users=users, error=str(exc))
+            self.redis.sadd(rk.PYMK_STALE, *users)
+            return []
+        ms = round((time.perf_counter() - start) * 1000, 1)
+        return [
+            feed.feed_entry("pymk", "pymk.recomputed", f"{a}-{b}", r.envelope.trace_id, ms=ms)
+            for (a, b), r in pairs.items()
+        ]
+
 
 def build(settings: Settings, **runner_kwargs: Any) -> Runner:
-    worker = GraphWorker(make_pool(settings), make_redis(settings))
+    redis = make_redis(settings)
+    engine = PymkEngine(
+        redis, make_opensearch(settings), PymkWeights.from_mapping(settings.pymk_weights)
+    )
+    worker = GraphWorker(make_pool(settings), redis, engine)
     topics = [TOPIC_CONNECTIONS, TOPIC_BLOCKS, TOPIC_USERS]
     return Runner("graph-worker", settings, topics, worker.handle, **runner_kwargs)

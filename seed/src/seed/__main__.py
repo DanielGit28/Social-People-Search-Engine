@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from core import demo
 from core.config import get_settings
 from core.logs import configure_logging, get_logger
 
@@ -25,7 +26,9 @@ def main(argv: list[str] | None = None) -> int:
     bi.add_argument("--keep", action="store_true", help="don't recreate the index first")
     br = sub.add_parser("bootstrap-redis", help="load conn:/blk:/feat: sets from Postgres")
     br.add_argument("--keep", action="store_true", help="don't FLUSHDB first")
-    al = sub.add_parser("all", help="generate + load + bootstrap index/redis + stats")
+    bp = sub.add_parser("bootstrap-pymk", help="precompute PYMK (default: the demo personas)")
+    bp.add_argument("--handles", nargs="+", help="users to precompute instead of the personas")
+    al = sub.add_parser("all", help="generate + load + bootstrap index/redis/pymk + stats")
     al.add_argument("--users", type=int, default=20_000)
     al.add_argument("--seed", type=int, default=42)
     al.add_argument("--out", type=Path, default=Path("data"))
@@ -53,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap.bootstrap_index(recreate=not getattr(args, "keep", False))
     if args.cmd in ("bootstrap-redis", "all"):
         bootstrap.bootstrap_redis(flush=not getattr(args, "keep", False))
+    if args.cmd in ("bootstrap-pymk", "all"):
+        handles = getattr(args, "handles", None) or [h for h, _ in demo.PERSONAS]
+        bootstrap.bootstrap_pymk(handles)
     if args.cmd in ("stats", "all"):
         report = stats.collect()
         print(stats.render(report), flush=True)

@@ -426,7 +426,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Minimal Terraform: network + ElastiCache + OpenSearch with the planned instance types. Apply, confirm, destroy.
   **Done when:** both services create successfully on the Free plan account (or alternatives are chosen and logged in Section 19).
 
-- [ ] **P4 — PYMK and signals** *(Mon AM)*
+- [x] **P4 — PYMK and signals** *(Mon AM)*
   PYMK compute (event/lazy/batch), endpoints, signals-worker (daily click ZSETs → `pop:7d`), `search.events` emission from the API, `pop` in the re-rank.
   **Done when:** connecting two personas updates both PYMK lists in < 60 s; `newbie` gets cold-start suggestions; clicks change `pop:7d`.
 
@@ -520,3 +520,15 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-12-02 | Keep OpenSearch at 3.3 on AWS (AWS offers up to 3.9) | Matches the local 3.3.2 image; the provisional pin is now confirmed |
 | 2026-12-02 | OpenSearch service-linked role needs a propagation wait before CreateDomain (first apply failed 1 s after creating it) | P7 adds a `time_sleep` between the role and the domain |
 | 2026-12-02 | Tooling on Windows: AWS CLI + Terraform via scoop; credentials via `aws login` | No Homebrew on Windows; short-lived credentials. Use a non-root admin identity before P7 |
+| 2026-12-02 | PYMK compute lives in `core.pymk` (pure scoring) + `core.pymk_engine` (sync I/O), shared by graph-worker (event), API (lazy, via `asyncio.to_thread`) and seed (batch) | One implementation for all three triggers; the graph-worker is sync anyway |
+| 2026-12-02 | PYMK candidate profiles come from OpenSearch with a suggestion filter (public only, minus self/connections/blocks) | Private profiles are visible only to 1st-degree connections, and a suggestion is never 1st-degree; reuses the index's privacy fields instead of another Postgres query |
+| 2026-12-02 | PYMK read re-filters, re-hydrates and re-scores the stored ids (exact `SINTERCARD` mutuals, fresh profile fields and `pop`) | Profile edits, privacy changes, new blocks and new connections show on the next read without recomputing; the stored list only fixes *who* the candidates are |
+| 2026-12-02 | `pymk:r:{id}` always holds `_at`/`_trigger`, even with zero suggestions | Marks "computed", so an empty list (isolated user) isn't recomputed on every read; also lets tests and the demo see which path ran |
+| 2026-12-02 | PYMK endpoint only for yourself (`X-Viewer-Id` == path id) | Someone else's suggestions would reveal their network |
+| 2026-12-02 | Event-driven PYMK recompute is best effort inside the graph-worker | Graph state is already applied; on failure both users are marked stale instead of failing (and replaying) the batch |
+| 2026-12-02 | Clicks counted effectively-once: a Lua script does `SET sig:seen:{event_id} NX` + `ZINCRBY` atomically; clicks land on the event's own UTC day | Replays/redeliveries never double count, and a crash can't mark an event seen without counting it |
+| 2026-12-02 | Search events: fire-and-forget producer in the API (acks=1, no idempotence), no outbox | Not a domain write; losing a click on a broker hiccup is acceptable |
+| 2026-12-02 | Consumer `Runner` gained a `tick` hook (periodic work, failures logged not raised) | `pop:7d` must rebuild every 60 s even when no events arrive |
+| 2026-12-02 | `ranking.explain` and `normalize_pop` shared by search and PYMK; `to_candidates`/`to_item` moved to `core.search.results` | Same reasons wording and pop scaling everywhere |
+| 2026-12-02 | Measured locally (20K users): PYMK read from stored list ~30–50 ms; lazy recompute for the hub (`marco.founder`, ~1,800 conns) 311 ms; `bootstrap-pymk` for 5 personas 4.6 s; connection → both users' PYMK recomputed by the graph-worker within seconds (test SLO 60 s); `make eval` 28/28 | P4 done-when |
+| 2026-12-02 | `test_cache_hit_then_invalidated_by_graph_change` retries the back-to-back pair | Trailing events from earlier tests can bump `gen:index` between the two calls (a correct miss); flaked once in the full suite |

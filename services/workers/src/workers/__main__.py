@@ -1,4 +1,7 @@
-"""python -m workers {outbox-relay,indexer,graph-worker} [--group G] [--exit-when-idle S]"""
+"""python -m workers WORKER [--group G] [--exit-when-idle S]
+
+WORKER: outbox-relay | indexer | graph-worker | signals-worker
+"""
 
 import argparse
 import sys
@@ -9,7 +12,9 @@ from core.logs import configure_logging
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m workers")
-    parser.add_argument("worker", choices=["outbox-relay", "indexer", "graph-worker"])
+    parser.add_argument(
+        "worker", choices=["outbox-relay", "indexer", "graph-worker", "signals-worker"]
+    )
     parser.add_argument("--group", help="consumer group id (default: the worker name)")
     parser.add_argument(
         "--exit-when-idle",
@@ -34,6 +39,10 @@ def main(argv: list[str] | None = None) -> int:
         from workers import indexer
 
         indexer.build(settings, **kwargs).run()
+    elif args.worker == "signals-worker":
+        from workers import signals_worker
+
+        signals_worker.build(settings, **kwargs).run()
     else:
         from workers import graph_worker
 

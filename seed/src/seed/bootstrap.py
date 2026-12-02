@@ -15,6 +15,8 @@ from redis.typing import EncodableT, FieldT
 from core import redis_keys as rk
 from core.config import get_settings
 from core.logs import get_logger
+from core.pymk import PymkWeights
+from core.pymk_engine import PymkEngine
 from core.search.admin import ensure_index, set_refresh_interval
 from core.search.documents import USER_DOCS_ALL, bulk_index_action, to_doc
 from core.search.index import ALIAS
@@ -134,4 +136,32 @@ def bootstrap_redis(flush: bool = True) -> dict[str, Any]:
         "seconds": round(time.perf_counter() - start, 1),
     }
     log.info("bootstrap.redis_done", **result)
+    return result
+
+
+def bootstrap_pymk(handles: list[str]) -> dict[str, Any]:
+    """Batch path: precompute PYMK for the given users (the demo personas). Everyone else is
+    computed lazily on first read; at scale this becomes an offline job (see ADR 0005)."""
+    settings = get_settings()
+    pool = make_pool(settings, max_size=1)
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT id, handle FROM users WHERE handle = ANY(%(h)s) ORDER BY id", {"h": handles}
+            ).fetchall()
+    finally:
+        pool.close()
+    engine = PymkEngine(
+        make_redis(settings),
+        make_opensearch(settings),
+        PymkWeights.from_mapping(settings.pymk_weights),
+    )
+    start = time.perf_counter()
+    stored = {row["handle"]: engine.compute(row["id"], "batch") for row in rows}
+    result = {
+        "users": len(stored),
+        "stored": stored,
+        "seconds": round(time.perf_counter() - start, 1),
+    }
+    log.info("bootstrap.pymk_done", **result)
     return result

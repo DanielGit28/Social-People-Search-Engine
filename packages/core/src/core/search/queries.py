@@ -144,3 +144,56 @@ def search_query(
         "track_total_hits": False,
         "query": {"bool": {"must": must, "should": should, "filter": filters}},
     }
+
+
+# --- PYMK -----------------------------------------------------------------------------
+
+
+def suggestion_filter(user_id: int, exclude: set[int]) -> dict[str, Any]:
+    """Who may be SUGGESTED: public profiles only (a suggestion is never a 1st-degree
+    connection, and private profiles are visible only to those), minus `exclude`
+    (self, existing connections, blocks in either direction)."""
+    return {
+        "bool": {
+            "filter": [{"term": {"is_private": False}}],
+            "must_not": [{"terms": {"id": sorted(exclude | {user_id})}}],
+        }
+    }
+
+
+def docs_by_ids_query(ids: list[int], allowed: dict[str, Any]) -> dict[str, Any]:
+    """Profiles for known ids, still subject to `allowed` (privacy can change after scoring)."""
+    return {
+        "size": len(ids),
+        "_source": SOURCE_FIELDS,
+        "track_total_hits": False,
+        "query": {"bool": {"filter": [{"terms": {"id": ids}}, allowed]}},
+    }
+
+
+def cold_start_query(
+    allowed: dict[str, Any],
+    company_id: int | None,
+    school_id: int | None,
+    size: int,
+) -> dict[str, Any] | None:
+    """Same company and/or school, for users with few or no connections. Constant scores
+    mirror the PYMK weights so people sharing both come first; ties by id (deterministic)."""
+    should: list[dict[str, Any]] = []
+    if company_id is not None:
+        should.append(
+            {"constant_score": {"filter": {"term": {"company_id": company_id}}, "boost": 0.6}}
+        )
+    if school_id is not None:
+        should.append(
+            {"constant_score": {"filter": {"term": {"school_id": school_id}}, "boost": 0.4}}
+        )
+    if not should:
+        return None
+    return {
+        "size": size,
+        "_source": SOURCE_FIELDS,
+        "track_total_hits": False,
+        "sort": ["_score", {"id": "asc"}],
+        "query": {"bool": {"should": should, "minimum_should_match": 1, "filter": [allowed]}},
+    }

@@ -118,6 +118,7 @@ class Runner:
         handle: Handler,
         group_id: str | None = None,
         exit_when_idle_s: float | None = None,
+        tick: Callable[[], None] | None = None,
     ) -> None:
         self.name = name
         self.settings = settings
@@ -125,6 +126,7 @@ class Runner:
         self.handle = handle
         self.group_id = group_id or name
         self.exit_when_idle_s = exit_when_idle_s
+        self.tick = tick  # periodic work, called once per poll loop (also when idle)
         self.stopping = False
 
     def _stop(self, signum: int, _frame: object) -> None:
@@ -157,6 +159,8 @@ class Runner:
         idle_since = time.monotonic()
         try:
             while not self.stopping:
+                if self.tick is not None:
+                    self._run_tick(self.tick)
                 batch = consumer.consume(
                     self.settings.consumer_batch_size, self.settings.consumer_batch_timeout_s
                 )
@@ -174,6 +178,13 @@ class Runner:
             consumer.close()
             producer.flush(5)
             log.info("consumer.stopped", group=self.group_id)
+
+    @staticmethod
+    def _run_tick(tick: Callable[[], None]) -> None:
+        try:
+            tick()
+        except Exception as exc:  # periodic work must never kill the consumer loop
+            log.warning("consumer.tick_failed", error=f"{type(exc).__name__}: {exc}")
 
     @staticmethod
     def _is_error(m: Message) -> bool:
