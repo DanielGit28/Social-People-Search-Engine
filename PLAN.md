@@ -422,7 +422,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Typeahead + search query builders, privacy filters, re-ranker (pure function + Redis feature fetch with pipelining, text gate), reasons, caching with versioned keys, cursor pagination, rate limit (client-IP helper), `debug=1`, synchronous block application.
   **Done when:** unit tests for ranking/query builder/client-IP pass; golden eval passes (each persona's expected top-1 for `maria`, plus the gate case); a block hides the user on the very next request; local p95 under SLO on 20K users.
 
-- [ ] **P3.5 — AWS smoke test** *(after P3, ~30 min, needs Daniel's yes)*
+- [x] **P3.5 — AWS smoke test** *(after P3, ~30 min, needs Daniel's yes)*
   Minimal Terraform: network + ElastiCache + OpenSearch with the planned instance types. Apply, confirm, destroy.
   **Done when:** both services create successfully on the Free plan account (or alternatives are chosen and logged in Section 19).
 
@@ -516,3 +516,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-11-27 | Cache keys include an index generation (`gen:index`, bumped per applied indexer batch); cursors pin the generation of page 1 | Without it, an edit stayed invisible in already-cached results for up to the TTL (breaks demo step 5). ADR 0006 must note: under constant writes at scale, bucket the generation per second |
 | 2026-11-27 | Measured locally (20K users, ~1% cache hits): typeahead p95 61 ms, search p95 124 ms; `make eval` 28/28 | P3 done-when; formal numbers come from k6 in P8 |
 | 2026-11-27 | `WATCHFILES_FORCE_POLLING` in local compose | Bind-mount file events don't reach the Docker VM on macOS, so hot reload never fired |
+| 2026-12-02 | P3.5 smoke test passed: Free plan created ElastiCache Valkey 8.1 `cache.t4g.small` (5m40s) and OpenSearch `t3.small.search` 1 node, VPC, encryption at rest (17m54s); then destroyed | Planned instance types work as-is; no alternatives needed |
+| 2026-12-02 | Keep OpenSearch at 3.3 on AWS (AWS offers up to 3.9) | Matches the local 3.3.2 image; the provisional pin is now confirmed |
+| 2026-12-02 | OpenSearch service-linked role needs a propagation wait before CreateDomain (first apply failed 1 s after creating it) | P7 adds a `time_sleep` between the role and the domain |
+| 2026-12-02 | Tooling on Windows: AWS CLI + Terraform via scoop; credentials via `aws login` | No Homebrew on Windows; short-lived credentials. Use a non-root admin identity before P7 |
