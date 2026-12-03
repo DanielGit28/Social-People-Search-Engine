@@ -66,10 +66,11 @@ def main() -> int:
     print("== Golden cases")
     for case in golden["cases"]:
         viewer = personas[case["viewer"]]
-        items = call(case["endpoint"], viewer, case["query"])
+        items = call(case["endpoint"], viewer, case["query"], mode=case.get("mode"))
         top = items[0]["handle"] if items else None
         ok = top == case["expect_top1"] and top not in case.get("expect_not_top1", [])
-        name = f"{case['viewer']} {case['endpoint']} {case['query']!r}"
+        mode = f" ({case['mode']})" if case.get("mode") else ""
+        name = f"{case['viewer']} {case['endpoint']} {case['query']!r}{mode}"
         reasons = items[0]["reasons"] if items else []
         record(name, ok, f"top1={top} (want {case['expect_top1']}) {reasons}")
 
@@ -97,6 +98,9 @@ def main() -> int:
         name = f"{case['viewer']} hybrid {case['query']!r} P@{case['top']}"
         record(name, ok, f"P@{case['top']}={precision:.2f} misses={misses}")
 
+    if os.environ.get("EVAL_SKIP_DB"):  # e.g. against the cloud API: RDS isn't reachable
+        print("== Privacy: skipped (EVAL_SKIP_DB)")
+        return report(results)
     print("== Privacy (sampled from the database; hidden-checks run in every search mode)")
     with psycopg.connect(DB) as conn:
         private = conn.execute(
@@ -151,6 +155,10 @@ def main() -> int:
                 blocker_name,
             )
 
+    return report(results)
+
+
+def report(results: list[dict[str, Any]]) -> int:
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     (out / "report.json").write_text(

@@ -30,6 +30,20 @@ semantic:
     why: her 1st-degree Kodama colleagues may rank first, but only because they match
 
   - viewer: newbie
+    query: backend engineers in Heredia
+    top: 5
+    min_precision: 0.8
+    expect: {city: Heredia, title_contains: backend}
+    why: a neutral viewer (Cartago, no graph) gets no same-city boost; text must carry it
+
+  - viewer: luis.design
+    query: data scientists in Medellin
+    top: 5
+    min_precision: 0.8
+    expect: {city: Medellín, title_contains: data scientist}
+    why: a viewer from another country; unaccented city name
+
+  - viewer: newbie
     query: product managers in Bogota
     top: 5
     min_precision: 0.8
@@ -77,6 +91,13 @@ cases:
     query: maria rodriguez
     expect_top1: maria.rodriguez.andes
     why: accent-insensitive full name, then social re-rank
+
+  - viewer: sofia.data
+    endpoint: search
+    mode: hybrid
+    query: maria rodriguez
+    expect_top1: maria.rodriguez.andes
+    why: names still work in Semantic mode (the UI default), with the same social re-rank
 
   - viewer: ana.backend
     endpoint: typeahead

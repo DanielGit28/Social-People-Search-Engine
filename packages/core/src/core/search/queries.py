@@ -196,7 +196,9 @@ DESCRIPTIVE_FIELDS = [
     "company_industry^1.5",
     "city_name^1.5",
     "school_name",
-    "full_name",
+    # Low: names still match ("maria in Kodama"), but a description word must not win through
+    # a rare surname ("Heredia" the surname outscored living in Heredia at 200K users).
+    "full_name^0.5",
 ]
 
 
@@ -204,11 +206,16 @@ def descriptive_terms(q: str) -> list[str]:
     return [t for t in q.lower().split() if t not in STOPWORDS]
 
 
+DESCRIPTIVE_MIN_MATCH = "3<75%"  # <=3 terms: all; more: 75% (a typo or extra word is fine)
+
+
 def descriptive_query(q: str, filters: list[dict[str, Any]]) -> dict[str, Any]:
     """Keyword side of hybrid search, for queries that DESCRIBE people ("product managers in
     Bogota"): each meaningful term may match a different field (title vs city), with typo
-    tolerance, and most terms must match. Plain `best_fields` needs most terms inside ONE
-    field, so it finds nobody for such queries. (`cross_fields` would, but drops fuzziness.)"""
+    tolerance. Up to 3 terms must ALL match (at 200K users, "2 of 3" let "backend engineer"
+    without "Heredia" flood the top); longer queries need 75%. Plain `best_fields` needs most
+    terms inside ONE field, so it finds nobody for such queries. (`cross_fields` would, but
+    drops fuzziness.)"""
     terms = descriptive_terms(q)
     if not terms:
         return keyword_query(q, filters)
@@ -227,7 +234,7 @@ def descriptive_query(q: str, filters: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "bool": {
             "should": per_term,
-            "minimum_should_match": "2<75%",
+            "minimum_should_match": DESCRIPTIVE_MIN_MATCH,
             "filter": filters,
         }
     }

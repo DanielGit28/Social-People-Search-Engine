@@ -41,7 +41,10 @@ class Settings(BaseSettings):
     # the query in the API; weights are [keyword, semantic] for score normalization.
     embeddings_enabled: bool = True
     embedding_model: str = "minishlab/potion-multilingual-128M"
-    hybrid_weights: tuple[float, float] = (0.5, 0.5)
+    # Keyword-leaning: min_max stretches tiny cosine gaps to [0,1], so at 0.5/0.5 a pure vector
+    # look-alike in another city tied a profile matching every word. Semantic still supplies all
+    # results when the words match nothing.
+    hybrid_weights: tuple[float, float] = (0.7, 0.3)
     hybrid_candidates: int = 200
     # signals-worker: how often pop:7d is rebuilt from the daily click ZSETs
     pop_rebuild_interval_s: float = 60.0

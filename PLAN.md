@@ -362,12 +362,12 @@ User ── HTTPS ──> CloudFront
 ### Cost estimate (verify in AWS Pricing Calculator before applying)
 | Resource | ~$/day |
 |---|---|
-| EC2 t3.large + EBS + public IPv4 | ~2.20 |
+| EC2 m7i-flex.large (Free plan: t3.large not allowed) + 50 GB gp3 + public IPv4 | ~2.55 |
 | RDS db.t4g.micro + 20 GB | ~0.45 |
 | ElastiCache cache.t4g.small | ~0.80 |
-| OpenSearch t3.small.search + 10 GB (may be covered by free-tier hours) | ~0.00–0.90 |
+| OpenSearch t3.medium.search + 10 GB (S1 vectors) | ~1.80 |
 | S3 + CloudFront + CloudWatch | ~0.10 |
-| **Total** | **~$3.5–4.5/day → ~$25–35 for a week** |
+| **Total** | **~$5.7/day → ~$40 for a week** (deployed 2026-12-03) |
 
 Bring the environment up **Tuesday**, keep it running through the interview, and destroy it afterwards.
 
@@ -442,7 +442,7 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Embedding provider interface (fastembed default, Bedrock optional), embeddings at index time (bootstrap + streaming), OpenSearch hybrid query + normalization search pipeline, `mode=hybrid`, ADR 0008.
   **Done when:** "backend engineers in Heredia" returns relevant people who don't literally match all words.
 
-- [ ] **P7 — AWS infrastructure and deploy** *(Tue)*
+- [x] **P7 — AWS infrastructure and deploy** *(Tue)* — live 2026-12-03 (200K users; `make cloud-eval` 14/14; write→searchable ~1.8 s; destroy with `make cloud-down` after the interview)
   Terraform modules (Section 14), prod compose, deploy/seed scripts, CloudWatch dashboard, budget.
   **Done when:** (after Daniel approves `apply`) the CloudFront URL serves the app; `make cloud-seed` completes with 200K users; the dashboard shows live metrics.
 
@@ -542,8 +542,15 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-12-03 | Embeddings: fastembed `minishlab/potion-multilingual-128M` (static model2vec, 256 dims), behind an `Embedder` protocol | Measured on CPU: ~23K profiles/s vs ~56/s for `paraphrase-multilingual-MiniLM-L12-v2` (200K users: seconds vs ~1 h); query embedding ~1 ms. Multilingual (ES/EN). Trade-off: weaker semantics, e.g. "ML" isn't understood as machine learning. A transformer or Bedrock Titan fits behind the same interface |
 | 2026-12-03 | Embed only descriptive text (title, headline, company, industry, school, city, country), never the name; round vectors to 4 decimals; bake the model into the Docker image | Names carry no meaning for a semantic model and stay with BM25 + prefix; -62% bulk payload; no model download at container start (and none on AWS) |
 | 2026-12-03 | New index `people_v2` (knn_vector HNSW, lucene, cosine; english-stemmed `title.en`/`headline.en`; `company_industry`); `ensure_index` never creates a second index under an existing alias (logs `index.outdated`; `make seed` moves it) | A second index under `people` would duplicate every hit |
-| 2026-12-03 | Hybrid = OpenSearch `hybrid` query (descriptive BM25 + k-NN, same privacy/filters on both sides) + search pipeline `people-hybrid` (min_max, arithmetic mean 0.5/0.5); `mode=hybrid` opt-in on `/v1/search`, the UI defaults to it with a Keyword toggle | Filters inside the k-NN clause keep privacy exact (no post-filter leaks). The keyword side is a per-term `multi_match` across fields (stopwords dropped, fuzzy, `2<75%`), so "backend engineers in Heredia" matches role in one field and city in another; plain keyword search finds 0 for it |
+| 2026-12-03 | Hybrid = OpenSearch `hybrid` query (descriptive BM25 + k-NN, same privacy/filters on both sides) + search pipeline `people-hybrid` (min_max, arithmetic mean; weights tuned to 0.7/0.3 below); `mode=hybrid` opt-in on `/v1/search`, the UI defaults to it with a Keyword toggle | Filters inside the k-NN clause keep privacy exact (no post-filter leaks). The keyword side is a per-term `multi_match` across fields (stopwords dropped, fuzzy, `2<75%`), so "backend engineers in Heredia" matches role in one field and city in another; plain keyword search finds 0 for it |
 | 2026-12-03 | Hybrid ranking gates social boosts at 0.75 of the best text score (keyword mode: unchanged) | Hybrid scores are compressed into [0,1]; with the keyword gate a persona's Medellín colleagues outranked actual Heredia backend engineers |
 | 2026-12-03 | Profiles with nothing descriptive (or only unknown words) get no vector; a query embedding to a zero vector runs as keyword | OpenSearch rejects zero vectors for cosine; the integration suite caught name-only users going to the DLQ |
 | 2026-12-03 | Eval adds Precision@5 for descriptive hybrid queries (min 0.8) and runs the privacy "hidden" checks in both modes: `make eval` 46/46 | Sofía's "backend engineers in Heredia" has P@5 = 0.8: a Staff Backend Engineer in Liberia (right role, wrong city) at #5, because a city is a soft hint on the vector side. Accepted; a city-intent parser would fix it |
 | 2026-12-03 | Measured locally (20K users): hybrid search warm ~85–235 ms server-side (query embedding ~1 ms); first k-NN query after a restart ~1 s (graph load); `bootstrap-index` 53 s with vectors (25 s without) | Index-time cost is the bulk payload, not the model. At 200K: ~8–9 min estimated |
+| 2026-12-03 | P7 on the Free plan: **EC2 must be free-tier eligible** (`t3.large` refused at RunInstances). App host is `m7i-flex.large` (2 vCPU / 8 GB, same as t3.large, ~+$0.30/day). OpenSearch `t3.medium.search` was accepted | Allowed EC2 types: t3/t4g/t8i/t9g micro+small, c7i-flex.large, m7i-flex.large. The rest of the first apply had succeeded; a 6-resource re-apply finished it |
+| 2026-12-03 | P7 layout: one Terraform root (`infra/terraform/demo`, one file per concern) instead of modules; deploy via `infra/deploy/cloud.sh` (local) + `host-deploy.sh` (on the host through SSM Run Command, files copied from a private deploy bucket); `.env` written on the host from SSM Parameter Store | One environment, so modules add indirection without reuse. No SSH, no secrets in the repo or in user_data |
+| 2026-12-03 | Image: build as the non-root user (no final `chown -R`), model download before the source copy: 3.75 GB → 1.78 GB, and a code change pushes <1 MB of layers | The `chown -R` duplicated venv + model into another layer, and every code change re-pushed the model |
+| 2026-12-03 | S1 tuned on 200K users (cloud): descriptive BM25 requires every term up to 3 terms (`3<75%`), name field weight 0.5 in descriptive queries, hybrid weights 0.7 keyword / 0.3 semantic | At 200K, 20K-tuned settings let other cities flood "backend engineers in Heredia" for neutral viewers: "2 of 3" terms matched without the city, the surname Heredia outscored the city, and min_max let a pure vector look-alike tie a full text match. Eval gained a neutral viewer, a cross-country viewer and a name search in hybrid mode: 49/49 locally |
+| 2026-12-03 | `make cloud-eval`: golden + semantic checks against the CloudFront URL (`EVAL_SKIP_DB=1` skips the DB-sampled privacy part; RDS is private) | Same relevance checks on the 200K cloud data |
+| 2026-12-03 | Frontend upload sets Content-Type explicitly (`cloud.sh web`) | On Windows the AWS CLI guessed `.js` as `text/plain` from the registry; browsers refuse module scripts with it, so the app rendered blank |
+| 2026-12-03 | Measured in the cloud (200K users, m7i-flex.large + t3.medium.search): hybrid search cache miss ~460 ms OpenSearch time (cache hit ~5 ms); typeahead ~70–130 ms server, ~270 ms round trip from Costa Rica; seed 200K in 10 min | Hybrid cache-miss latency is the P8 tuning target (fewer k-NN candidates than 200, or warmer HNSW via more RAM) |

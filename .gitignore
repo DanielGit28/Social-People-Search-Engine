@@ -50,3 +50,5 @@ Thumbs.db
 # --- Archify skills: installed per project, not committed (see README)
 .claude/
 skills-lock.json
+.cloud-image
+*.tfvars

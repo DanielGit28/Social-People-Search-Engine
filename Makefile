@@ -5,7 +5,7 @@ SEED ?= 42
 JOB := $(COMPOSE) run --rm --no-TTY seed
 SERVICES_LOG ?=
 
-.PHONY: help up down nuke logs ps tools build migrate seed redis-rebuild seed-stats replay eval bench test test-integration lint fmt typecheck trace web-build
+.PHONY: help up down nuke logs ps tools build migrate seed redis-rebuild seed-stats replay eval bench test test-integration lint fmt typecheck trace web-build cloud-plan cloud-up cloud-deploy cloud-seed cloud-status cloud-eval cloud-logs cloud-down
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n",$$1,$$2}'
@@ -82,3 +82,34 @@ trace: ## Show every log line for one trace across services: make trace ID=<trac
 	@test -n "$(ID)" || (echo "usage: make trace ID=<trace_id>" && exit 1)
 	@$(COMPOSE) logs --no-color --no-log-prefix 2>/dev/null | grep -F '"trace_id": "$(ID)"' \
 		| python3 -c 'import sys,json; [print(l, end="") for l in sorted(sys.stdin, key=lambda l: json.loads(l).get("ts",""))]'
+
+# --- AWS (P7). cloud-up / cloud-down create or destroy billable resources: ask first. -------
+TF := terraform -chdir=infra/terraform/demo
+CLOUD := bash infra/deploy/cloud.sh
+CLOUD_USERS ?= 200000
+
+cloud-plan: ## Show what `cloud-up` would create (no changes, no cost)
+	$(TF) init -input=false -upgrade=false
+	$(TF) plan -input=false -out=demo.tfplan
+
+cloud-up: cloud-plan ## Create the AWS environment (~$4-6/day): ONLY with Daniel's explicit yes
+	$(TF) apply -input=false demo.tfplan
+	$(TF) output
+
+cloud-deploy: ## Build + push the image, upload the frontend, (re)start the app host
+	$(CLOUD) deploy
+
+cloud-seed: ## Seed the cloud database: make cloud-seed [CLOUD_USERS=200000]
+	$(CLOUD) seed $(CLOUD_USERS)
+
+cloud-status: ## Containers + /ready on the host and through CloudFront
+	$(CLOUD) status
+
+cloud-eval: ## Golden relevance eval against the cloud API (privacy part needs the DB: skipped)
+	API_URL="$$($(TF) output -raw url)" EVAL_SKIP_DB=1 uv run python eval/run.py
+
+cloud-logs: ## Tail CloudWatch logs: make cloud-logs [S=indexer]
+	$(CLOUD) logs $(S)
+
+cloud-down: ## Destroy the AWS environment: ONLY with Daniel's explicit yes
+	$(TF) destroy -input=false

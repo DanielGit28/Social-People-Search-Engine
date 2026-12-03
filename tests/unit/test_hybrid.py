@@ -82,7 +82,7 @@ def test_descriptive_query_lets_each_term_match_a_different_field():
     body = queries.descriptive_query("Product managers in Bogota", [])
     terms = [c["multi_match"]["query"] for c in body["bool"]["should"]]
     assert terms == ["product", "managers", "bogota"]  # "in" dropped
-    assert body["bool"]["minimum_should_match"] == "2<75%"
+    assert body["bool"]["minimum_should_match"] == "3<75%"  # 3 terms: all required
     fields = body["bool"]["should"][0]["multi_match"]["fields"]
     assert "title.en^2" in fields and "city_name^1.5" in fields
     assert body["bool"]["should"][0]["multi_match"]["fuzziness"] == "AUTO"

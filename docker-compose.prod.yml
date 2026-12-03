@@ -1,0 +1,121 @@
+# The cloud app host (P7): backend processes + self-hosted Kafka. Postgres, Valkey and
+# OpenSearch are managed services; their URLs come from .env (written from SSM Parameter
+# Store by infra/deploy/host-deploy.sh). IMAGE and AWS_REGION/LOG_GROUP come from there too.
+name: people-search
+
+x-logging: &logging
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION}
+    awslogs-group: ${LOG_GROUP}
+    tag: "{{.Name}}"
+
+x-backend: &backend
+  image: ${IMAGE}
+  env_file: .env
+  environment: &backend-env
+    ENV: demo
+    LOG_LEVEL: INFO
+    LOG_FORMAT: json
+    LOG_RAW_QUERIES: "false"
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  kafka:
+    image: apache/kafka:4.1.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 6
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
+    volumes: ["/data/kafka:/var/lib/kafka/data"]  # the dedicated EBS volume
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:4.1.2
+    depends_on:
+      kafka: { condition: service_healthy }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in users.changed connections.changed blocks.changed search.events; do
+          for name in "$$t" "$$t.dlq"; do
+            /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+              --topic "$$name" --partitions 6 --replication-factor 1 --config retention.ms=604800000
+          done
+        done
+    restart: "no"
+    logging: *logging
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: api
+      TRUST_PROXY_HEADERS: "true"  # client IP from CloudFront-Viewer-Address
+    command: ["uvicorn", "--factory", "api.main:build", "--host", "0.0.0.0", "--port", "8000",
+              "--workers", "2", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    ports: ["80:8000"]  # the SG admits only CloudFront
+    depends_on:
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
+  outbox-relay:
+    <<: *backend
+    environment: { <<: *backend-env, SERVICE_NAME: outbox-relay }
+    command: ["python", "-m", "workers", "outbox-relay"]
+    depends_on: &worker-deps
+      kafka-init: { condition: service_completed_successfully }
+
+  indexer:
+    <<: *backend
+    environment: { <<: *backend-env, SERVICE_NAME: indexer }
+    command: ["python", "-m", "workers", "indexer"]
+    depends_on: *worker-deps
+
+  graph-worker:
+    <<: *backend
+    environment: { <<: *backend-env, SERVICE_NAME: graph-worker }
+    command: ["python", "-m", "workers", "graph-worker"]
+    depends_on: *worker-deps
+
+  signals-worker:
+    <<: *backend
+    environment: { <<: *backend-env, SERVICE_NAME: signals-worker }
+    command: ["python", "-m", "workers", "signals-worker"]
+    depends_on: *worker-deps
+
+  # One-off jobs: `make cloud-migrate`, `make cloud-seed` (docker compose run --rm ...)
+  jobs:
+    <<: *backend
+    profiles: [jobs]
+    environment: { <<: *backend-env, SERVICE_NAME: seed }
+    restart: "no"
+    volumes: ["/opt/people-search/data:/app/data"]
+    command: ["python", "-m", "seed", "--help"]
