@@ -1,4 +1,4 @@
-"""OpenSearch index definition: `people_v2` behind the `people` alias (PLAN.md Section 6).
+"""OpenSearch index definition: `people_v2` behind the `people` alias.
 
 v2 adds the `embedding` vector (S1, hybrid search). Readers and writers only ever use the
 alias, so moving to a new index version is a bootstrap (backfill) away.

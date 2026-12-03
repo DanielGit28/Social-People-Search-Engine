@@ -1,6 +1,6 @@
 """Deterministic synthetic dataset: same `--seed` and `--users` → byte-identical CSVs.
 
-Shape (PLAN.md Section 12):
+Shape:
 - ~40 cities, ~2,000 companies (power-law sizes), ~150 schools; all names fictional.
 - Users with locale-appropriate names, templated titles/headlines/bios, 5% private.
 - Power-law degree graph: edges 55% same company, 25% same school, 12% same city, 8% random.

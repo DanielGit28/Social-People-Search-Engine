@@ -1,4 +1,4 @@
-"""Redis/Valkey key names (PLAN.md Section 9). One place, so names never drift."""
+"""Redis/Valkey key names. One place, so names never drift."""
 
 
 def conn(user_id: int) -> str:
@@ -24,7 +24,7 @@ EVENTS_RECENT = "events:recent"
 EVENTS_RECENT_MAX = 50
 
 
-# --- PYMK (PLAN.md Section 8): ranked ids (ZSET) + per-id details and "_at" stamp (HASH)
+# --- PYMK: ranked ids (ZSET) + per-id details and "_at" stamp (HASH)
 PYMK_TTL_S = 24 * 3600
 
 

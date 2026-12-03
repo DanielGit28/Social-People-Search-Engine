@@ -1,4 +1,4 @@
-"""Event envelope and topic routing (PLAN.md Section 5)."""
+"""Event envelope and topic routing."""
 
 import uuid
 from datetime import UTC, datetime

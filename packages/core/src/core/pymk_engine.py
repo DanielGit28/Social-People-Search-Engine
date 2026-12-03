@@ -1,4 +1,4 @@
-"""PYMK compute and read (PLAN.md Section 8).
+"""PYMK compute and read.
 
 Compute strategy: event-driven for the two users of a connection change (graph-worker),
 lazy on read when missing or marked stale (API), batch for demo personas (seed).

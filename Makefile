@@ -92,7 +92,7 @@ cloud-plan: ## Show what `cloud-up` would create (no changes, no cost)
 	$(TF) init -input=false -upgrade=false
 	$(TF) plan -input=false -out=demo.tfplan
 
-cloud-up: cloud-plan ## Create the AWS environment (~$4-6/day): ONLY with Daniel's explicit yes
+cloud-up: cloud-plan ## Create the AWS environment (~$4-6/day): review the plan first
 	$(TF) apply -input=false demo.tfplan
 	$(TF) output
 
@@ -111,5 +111,5 @@ cloud-eval: ## Golden relevance eval against the cloud API (privacy part needs t
 cloud-logs: ## Tail CloudWatch logs: make cloud-logs [S=indexer]
 	$(CLOUD) logs $(S)
 
-cloud-down: ## Destroy the AWS environment: ONLY with Daniel's explicit yes
+cloud-down: ## Destroy the AWS environment: review the plan first
 	$(TF) destroy -input=false

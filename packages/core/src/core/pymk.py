@@ -1,4 +1,4 @@
-"""People You May Know: pure candidate selection and scoring (PLAN.md Section 8).
+"""People You May Know: pure candidate selection and scoring.
 
     score = 1.0*ln(1+mutuals) + 0.6*same_company + 0.4*same_school + 0.3*same_city + 0.1*pop
 

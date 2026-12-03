@@ -1,5 +1,5 @@
-# P7: the demo environment (PLAN.md Section 14). One root, one file per concern.
-# `make cloud-up` plans and applies; never apply or destroy without Daniel's explicit yes.
+# The AWS demo environment. One root, one file per concern.
+# `make cloud-up` plans and applies, `make cloud-down` destroys: both cost money, review the plan first.
 
 terraform {
   required_version = ">= 1.6"

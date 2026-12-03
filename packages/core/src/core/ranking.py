@@ -1,4 +1,4 @@
-"""Social re-ranking: a pure function, features in -> scores + reasons out (PLAN.md Section 7).
+"""Social re-ranking: a pure function, features in -> scores + reasons out.
 
     social = 3.0*deg1 + 1.5*deg2 + 0.8*ln(1+mutuals)
            + 0.7*same_company + 0.5*same_school + 0.4*same_city + 0.3*pop

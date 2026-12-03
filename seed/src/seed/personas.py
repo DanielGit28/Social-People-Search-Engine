@@ -1,4 +1,4 @@
-"""Hand-crafted demo users and their neighborhoods (PLAN.md Section 12).
+"""Hand-crafted demo users and their neighborhoods.
 
 Personas are kept OUT of the random graph; their edges are added afterwards from these
 specs, so their neighborhoods have the same shape regardless of `--users`.

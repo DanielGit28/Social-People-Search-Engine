@@ -1,6 +1,6 @@
 """Write operations. Each runs inside a UnitOfWork and emits its outbox events.
 
-Rule (PLAN.md Section 4): anything that changes an indexed field bumps `users.version`
+Rule: anything that changes an indexed field bumps `users.version`
 and emits `user.updated`, so the indexer (the only index writer) always sees a strictly
 higher external version.
 """

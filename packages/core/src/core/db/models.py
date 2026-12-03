@@ -1,4 +1,4 @@
-"""PostgreSQL schema: the source of truth (PLAN.md Section 4).
+"""PostgreSQL schema: the source of truth.
 
 Integer BIGINT ids everywhere: Redis intsets and OpenSearch `terms` filters rely on it.
 """

@@ -1,4 +1,4 @@
-"""Shared consumer runtime (PLAN.md Section 5, "consumer standards").
+"""Shared consumer runtime ("consumer standards").
 
 - micro-batches (`consume(n, timeout)`), manual offset commit after successful processing
 - a failing batch is retried 3x with backoff, then processed message-by-message so only

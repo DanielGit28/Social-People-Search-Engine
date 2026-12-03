@@ -1,4 +1,4 @@
-"""Signals-worker: search.events -> daily click ZSETs -> rolling `pop:7d` (PLAN.md Section 5).
+"""Signals-worker: search.events -> daily click ZSETs -> rolling `pop:7d`.
 
 - click: `ZINCRBY clicks:d:{yyyymmdd} 1 {result_id}` (TTL 8 days), keyed by the event's own
   date, so a late or replayed event lands on the right day.
