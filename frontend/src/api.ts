@@ -7,6 +7,7 @@ import type {
   Profile,
   PymkResponse,
   RefItem,
+  SearchMode,
   SearchResponse,
   TypeaheadResponse,
 } from "./types";
@@ -74,10 +75,16 @@ export const api = {
       signal,
     }),
 
-  search: (viewer: number | null, q: string, filters: Filters, cursor?: string | null) =>
+  search: (
+    viewer: number | null,
+    q: string,
+    filters: Filters,
+    mode: SearchMode,
+    cursor?: string | null,
+  ) =>
     request<SearchResponse>("GET", "/v1/search", {
       viewer,
-      params: { q, ...filters, cursor, limit: 20, debug: 1 },
+      params: { q, ...filters, mode, cursor, limit: 20, debug: 1 },
     }),
 
   pymk: (viewer: number) =>

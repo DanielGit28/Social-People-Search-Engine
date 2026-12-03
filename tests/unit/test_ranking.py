@@ -97,3 +97,14 @@ def test_weights_from_mapping_ignores_unknown_and_coerces():
 def test_empty_and_zero_scores():
     assert rank(V, [], W) == []
     assert rank(V, [c(2, text=0.0)], W)[0].breakdown["text"] == 0.0
+
+
+def test_hybrid_mode_gates_social_boosts_to_near_best_matches():
+    # A 0.6-text friend-of-company beats a 1.0 stranger in keyword mode (gate 0.3) ...
+    friendish = c(2, text=0.6, company_id=10, city_id=30, mutuals=5)
+    stranger = c(3, text=1.0)
+    assert rank(V, [friendish, stranger], W)[0].candidate.id == 2
+    # ... but not in hybrid mode, where the query's constraints should win (gate 0.75).
+    out = rank(V, [friendish, stranger], W.for_mode("hybrid"))
+    assert out[0].candidate.id == 3 and out[1].breakdown["gate"] == 0.0
+    assert W.for_mode("keyword") == W

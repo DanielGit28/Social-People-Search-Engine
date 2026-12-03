@@ -1,11 +1,17 @@
-"""OpenSearch index definition: `people_v1` behind the `people` alias (PLAN.md Section 6)."""
+"""OpenSearch index definition: `people_v2` behind the `people` alias (PLAN.md Section 6).
+
+v2 adds the `embedding` vector (S1, hybrid search). Readers and writers only ever use the
+alias, so moving to a new index version is a bootstrap (backfill) away.
+"""
 
 from typing import Any
 
 ALIAS = "people"
-INDEX_V1 = "people_v1"
+INDEX = "people_v2"
+HYBRID_PIPELINE = "people-hybrid"
 
 SETTINGS: dict[str, Any] = {
+    "knn": True,  # static setting: only at index creation
     "number_of_shards": 1,
     "number_of_replicas": 0,
     "refresh_interval": "1s",
@@ -42,12 +48,12 @@ SETTINGS: dict[str, Any] = {
 }
 
 
-def _text_with_keyword() -> dict[str, Any]:
-    return {
-        "type": "text",
-        "analyzer": "name_text",
-        "fields": {"keyword": {"type": "keyword", "normalizer": "folded"}},
-    }
+def _text_with_keyword(english: bool = False) -> dict[str, Any]:
+    fields: dict[str, Any] = {"keyword": {"type": "keyword", "normalizer": "folded"}}
+    if english:
+        # Stemmed + stopwords, for descriptive (hybrid) queries: "managers" ~ "Manager".
+        fields["en"] = {"type": "text", "analyzer": "english"}
+    return {"type": "text", "analyzer": "name_text", "fields": fields}
 
 
 MAPPINGS: dict[str, Any] = {
@@ -76,12 +82,17 @@ MAPPINGS: dict[str, Any] = {
                 "keyword": {"type": "keyword", "normalizer": "folded"},
             },
         },
-        "headline": {"type": "text", "analyzer": "name_text"},
-        "title": _text_with_keyword(),
+        "headline": {
+            "type": "text",
+            "analyzer": "name_text",
+            "fields": {"en": {"type": "text", "analyzer": "english"}},
+        },
+        "title": _text_with_keyword(english=True),
         "company_id": {"type": "long"},
         "school_id": {"type": "long"},
         "city_id": {"type": "long"},
         "company_name": _text_with_keyword(),
+        "company_industry": _text_with_keyword(),
         "school_name": _text_with_keyword(),
         "city_name": _text_with_keyword(),
         "country": {"type": "keyword"},
@@ -95,5 +106,42 @@ MAPPINGS: dict[str, Any] = {
 }
 
 
-def index_body() -> dict[str, Any]:
-    return {"settings": SETTINGS, "mappings": MAPPINGS}
+def embedding_field(dims: int) -> dict[str, Any]:
+    """HNSW on the Lucene engine: pure Java (no native library), supports efficient
+    filtering (privacy filters inside the k-NN search), and runs on small instances."""
+    return {
+        "type": "knn_vector",
+        "dimension": dims,
+        "space_type": "cosinesimil",
+        "method": {
+            "name": "hnsw",
+            "engine": "lucene",
+            "parameters": {"m": 16, "ef_construction": 128},
+        },
+    }
+
+
+def index_body(embedding_dims: int | None = None) -> dict[str, Any]:
+    mappings = {**MAPPINGS, "properties": dict(MAPPINGS["properties"])}
+    if embedding_dims:
+        mappings["properties"]["embedding"] = embedding_field(embedding_dims)
+    return {"settings": SETTINGS, "mappings": mappings}
+
+
+def hybrid_pipeline(keyword_weight: float, semantic_weight: float) -> dict[str, Any]:
+    """Search pipeline for the `hybrid` query: min-max normalize each sub-query's scores
+    (BM25 and cosine live on different scales), then a weighted arithmetic mean."""
+    return {
+        "description": "BM25 + k-NN score normalization for hybrid people search",
+        "phase_results_processors": [
+            {
+                "normalization-processor": {
+                    "normalization": {"technique": "min_max"},
+                    "combination": {
+                        "technique": "arithmetic_mean",
+                        "parameters": {"weights": [keyword_weight, semantic_weight]},
+                    },
+                }
+            }
+        ],
+    }

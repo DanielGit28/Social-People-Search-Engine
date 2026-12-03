@@ -4,7 +4,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from api.deps import OptionalViewer
+from api.deps import OptionalViewer, embedder
 from api.search_service import SearchService
 
 router = APIRouter(prefix="/v1", tags=["search"])
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/v1", tags=["search"])
 
 def service(request: Request) -> SearchService:
     c = request.app.state.clients
-    return SearchService(c.redis, c.opensearch, request.app.state.settings)
+    return SearchService(c.redis, c.opensearch, request.app.state.settings, embedder(request))
 
 
 Service = Annotated[SearchService, Depends(service)]
@@ -55,9 +55,11 @@ async def search(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     debug: Annotated[int, Query(ge=0, le=1)] = 0,
 ) -> dict[str, Any]:
-    """Full search with filters and cursor pagination. `mode=hybrid` is the S1 stretch goal
-    and currently behaves like `keyword`."""
+    """Full search with filters and cursor pagination.
+
+    `mode=hybrid` adds semantic matching (BM25 + k-NN on profile embeddings, S1): finds
+    people described by the query even without the exact words. The response's `mode` says
+    what ran (hybrid falls back to keyword for an empty query or with embeddings off)."""
     filters = {"company_id": company_id, "school_id": school_id, "city_id": city_id}
-    result = await svc.search(viewer, q, filters, cursor, limit)
-    result["mode"] = "keyword"
+    result = await svc.search(viewer, q, filters, cursor, limit, mode)
     return shape(result, bool(debug), request)

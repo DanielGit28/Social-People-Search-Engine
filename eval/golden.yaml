@@ -9,6 +9,33 @@ distinct_top1:
   - query: maria
     viewers: [ana.backend, luis.design, sofia.data, marco.founder, newbie]
 
+# Descriptive queries with no name, mode=hybrid (S1). Keyword mode finds nothing for these.
+# Precision@N: the share of the top N that match the description (role AND city). Social
+# context may reorder people who match, but must not pull in the viewer's colleagues who
+# don't (the hybrid text gate). Known limit: a city is a soft hint to the vector side, so a
+# right-role/wrong-city profile (e.g. Liberia for Heredia) can land in the top 5.
+semantic:
+  - viewer: sofia.data
+    query: backend engineers in Heredia
+    top: 5
+    min_precision: 0.8
+    expect: {city: Heredia, title_contains: backend}
+    why: her Medellín colleagues are socially close but don't match the description
+
+  - viewer: ana.backend
+    query: backend engineers in Heredia
+    top: 5
+    min_precision: 0.8
+    expect: {city: Heredia, title_contains: backend}
+    why: her 1st-degree Kodama colleagues may rank first, but only because they match
+
+  - viewer: newbie
+    query: product managers in Bogota
+    top: 5
+    min_precision: 0.8
+    expect: {city: Bogotá, title_contains: product manager}
+    why: unaccented "Bogota" and plural "managers" still match
+
 cases:
   # --- same query, different social context -------------------------------------
   - viewer: ana.backend

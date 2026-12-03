@@ -14,6 +14,7 @@ from api.ratelimit import RateLimitMiddleware
 from api.routes import meta, pymk, search, signals, users, writes
 from core.clients import Clients, run_checks
 from core.config import Settings, get_settings
+from core.embeddings import get_embedder
 from core.logs import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -30,6 +31,13 @@ async def _close_lazy(app: FastAPI) -> None:
         engine.os.close()
 
 
+async def _warm_embedder(model: str) -> None:
+    try:
+        await asyncio.to_thread(get_embedder(model).warm_up)
+    except Exception as exc:
+        log.warning("embeddings.warmup_failed", model=model, error=str(exc))
+
+
 def create_app(settings: Settings | None = None, clients: Clients | None = None) -> FastAPI:
     settings = settings or get_settings()
 
@@ -39,6 +47,9 @@ def create_app(settings: Settings | None = None, clients: Clients | None = None)
         app.state.sessionmaker = async_sessionmaker(
             app.state.clients.engine, expire_on_commit=False
         )
+        if settings.embeddings_enabled and settings.env != "test":
+            # Load the embedding model off the request path; a failure only disables hybrid.
+            app.state.warmup = asyncio.create_task(_warm_embedder(settings.embedding_model))
         log.info("api.started", env=settings.env)
         yield
         await _close_lazy(app)

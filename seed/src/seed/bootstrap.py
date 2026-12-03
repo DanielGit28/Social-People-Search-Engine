@@ -14,10 +14,11 @@ from redis.typing import EncodableT, FieldT
 
 from core import redis_keys as rk
 from core.config import get_settings
+from core.embeddings import Embedder, add_embeddings, embedder_for
 from core.logs import get_logger
 from core.pymk import PymkWeights
 from core.pymk_engine import PymkEngine
-from core.search.admin import ensure_index, set_refresh_interval
+from core.search.admin import ensure_hybrid_pipeline, ensure_index, set_refresh_interval
 from core.search.documents import USER_DOCS_ALL, bulk_index_action, to_doc
 from core.search.index import ALIAS
 from core.sync_clients import make_opensearch, make_pool, make_redis
@@ -38,16 +39,39 @@ def _stream(sql: str, itersize: int = 5000) -> Iterator[dict[str, Any]]:
         pool.close()
 
 
+EMBED_CHUNK = 2000
+
+
+def _actions(embedder: Embedder | None) -> Iterator[dict[str, Any]]:
+    """Bulk actions from Postgres; with S1 on, embeddings are added a chunk at a time."""
+    chunk: list[dict[str, Any]] = []
+
+    def flush() -> Iterator[dict[str, Any]]:
+        if embedder is not None:
+            add_embeddings(embedder, chunk)
+        yield from (bulk_index_action(ALIAS, d) for d in chunk)
+        chunk.clear()
+
+    for row in _stream(USER_DOCS_ALL):
+        chunk.append(to_doc(row))
+        if len(chunk) >= EMBED_CHUNK:
+            yield from flush()
+    yield from flush()
+
+
 def bootstrap_index(recreate: bool = True) -> dict[str, Any]:
-    os = make_opensearch(get_settings())
+    settings = get_settings()
+    os = make_opensearch(settings)
     start = time.perf_counter()
-    index = ensure_index(os, recreate=recreate)
+    embedder = embedder_for(settings.embeddings_enabled, settings.embedding_model)
+    index = ensure_index(os, recreate=recreate, embedding_dims=embedder.dims if embedder else None)
+    if embedder is not None:
+        ensure_hybrid_pipeline(os, *settings.hybrid_weights)
     set_refresh_interval(os, "-1")  # no refreshes during the bulk load
     ok = conflicts = 0
     try:
-        actions = (bulk_index_action(ALIAS, to_doc(row)) for row in _stream(USER_DOCS_ALL))
         for success, item in helpers.streaming_bulk(
-            os, actions, chunk_size=2000, raise_on_error=False, max_retries=3
+            os, _actions(embedder), chunk_size=1000, raise_on_error=False, max_retries=3
         ):
             if success:
                 ok += 1
@@ -66,6 +90,7 @@ def bootstrap_index(recreate: bool = True) -> dict[str, Any]:
         "indexed": ok,
         "conflicts": conflicts,
         "count": count,
+        "embeddings": embedder.model_name if embedder else None,
         "seconds": round(time.perf_counter() - start, 1),
     }
     log.info("bootstrap.index_done", **result)

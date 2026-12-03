@@ -4,6 +4,7 @@ import { cx } from "./ui";
 
 // Server timings worth showing, in pipeline order. Anything else returned is listed after.
 const TIMING_LABELS: Record<string, string> = {
+  embed_ms: "Query embedding",
   redis_ms: "Redis (viewer + cache)",
   os_ms: "OpenSearch (round trip)",
   os_took_ms: "OpenSearch (engine took)",

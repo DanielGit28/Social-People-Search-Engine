@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from core import sync_clients
 from core.config import Settings
+from core.embeddings import FastEmbedder, get_embedder
 from core.errors import Unauthorized
 from core.pymk import PymkWeights
 from core.pymk_engine import PymkEngine
@@ -52,6 +53,15 @@ def pymk_engine(request: Request) -> PymkEngine:
         )
     engine: PymkEngine = state.pymk
     return engine
+
+
+def embedder(request: Request) -> FastEmbedder | None:
+    """The query embedder for `mode=hybrid`, or None when S1 is off. The model loads once per
+    process (lifespan warms it in the background, so the first hybrid search isn't slow)."""
+    settings: Settings = request.app.state.settings
+    if not settings.embeddings_enabled:
+        return None
+    return get_embedder(settings.embedding_model)
 
 
 def signals_producer(request: Request) -> Producer:

@@ -24,7 +24,7 @@ def test_name_prefix_indexes_word_prefixes():
 
 
 def test_alias_points_at_versioned_index():
-    assert list(OS.indices.get_alias(name="people")) == ["people_v1"]
+    assert list(OS.indices.get_alias(name="people")) == ["people_v2"]
 
 
 def test_accented_and_unaccented_queries_match_the_same_people():

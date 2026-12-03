@@ -12,6 +12,7 @@ dependencies = [
   "opensearch-py[async]>=2.7",
   "confluent-kafka>=2.6",
   "alembic>=1.14",
+  "fastembed>=0.9.1",
 ]
 
 [build-system]

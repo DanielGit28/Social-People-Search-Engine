@@ -50,6 +50,8 @@ export interface Facet {
   count: number;
 }
 
+export type SearchMode = "hybrid" | "keyword";
+
 export interface Filters {
   company_id?: number;
   school_id?: number;
@@ -57,6 +59,7 @@ export interface Filters {
 }
 
 export interface SearchResponse extends TypeaheadResponse {
+  mode: SearchMode;
   filters: Filters;
   total: number;
   next_cursor: string | null;

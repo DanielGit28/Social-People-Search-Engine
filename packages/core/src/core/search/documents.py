@@ -5,7 +5,7 @@ from typing import Any
 # Inline on purpose (see decisions log): the same SELECT serves two WHERE variants.
 USER_DOC_SELECT = """
 SELECT u.id, u.handle, u.full_name, u.headline, u.title,
-       u.company_id, co.name AS company_name,
+       u.company_id, co.name AS company_name, co.industry AS company_industry,
        u.school_id, s.name AS school_name,
        u.city_id, ci.name AS city_name, ci.country, ci.lat, ci.lon,
        u.is_private, u.connection_count, u.version
@@ -32,6 +32,7 @@ def to_doc(row: dict[str, Any]) -> dict[str, Any]:
         "title": row["title"],
         "company_id": row["company_id"],
         "company_name": row["company_name"],
+        "company_industry": row.get("company_industry"),
         "school_id": row["school_id"],
         "school_name": row["school_name"],
         "city_id": row["city_id"],

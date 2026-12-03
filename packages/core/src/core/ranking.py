@@ -12,7 +12,7 @@ gate still let a 0.1-text friend beat an exact-match stranger, and it's easier t
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 
@@ -27,6 +27,12 @@ class Weights:
     same_city: float = 0.4
     pop: float = 0.3
     text_floor: float = 0.3
+    # Hybrid (S1) scores are min-max fused and compressed near the top, and descriptive
+    # queries carry constraints ("in Heredia"): social signals only boost near-best matches.
+    hybrid_text_floor: float = 0.75
+
+    def for_mode(self, mode: str) -> "Weights":
+        return replace(self, text_floor=self.hybrid_text_floor) if mode == "hybrid" else self
 
     @classmethod
     def from_mapping(cls, overrides: dict[str, Any] | None) -> "Weights":

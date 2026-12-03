@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     pymk_weights: dict[str, Any] = {}
     typeahead_cache_ttl_s: int = 30
     search_cache_ttl_s: int = 60
+    # S1 hybrid search. Embeddings are computed at index time (indexer + bootstrap) and for
+    # the query in the API; weights are [keyword, semantic] for score normalization.
+    embeddings_enabled: bool = True
+    embedding_model: str = "minishlab/potion-multilingual-128M"
+    hybrid_weights: tuple[float, float] = (0.5, 0.5)
+    hybrid_candidates: int = 200
     # signals-worker: how often pop:7d is rebuilt from the daily click ZSETs
     pop_rebuild_interval_s: float = 60.0
     # Fixed-window rate limit per client IP; 0 disables (load tests).

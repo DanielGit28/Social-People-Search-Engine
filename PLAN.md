@@ -434,11 +434,11 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
   Persona switcher; search bar with typeahead dropdown; result cards (initials avatar, name, headline, degree badge, mutuals, reasons); filter sidebar; PYMK panel with Connect; profile drawer with Edit; Debug drawer (timings, score breakdown, trace_id); Live pipeline feed (polls `/v1/debug/recent-events`). Clean, minimal, responsive.
   **Done when:** the full demo script (Section 17) works locally end to end.
 
-- [ ] **P6 — Observability polish** *(Mon night)*
+- [ ] **P6 — Observability polish** *(Mon night)* — **deferred by Daniel (2026-12-03): not visible in the demo; presented as future work**
   EMF metrics, consumer lag reporter, DLQ handling, `LOG_RAW_QUERIES`, failure-mode degradations (Redis down → text-only ranking, etc.) with tests.
   **Done when:** stopping Redis keeps search working (degraded, flagged in the response), and logs show the degradation.
 
-- [ ] **S1 — Stretch: hybrid semantic search** *(only if P0–P6 are done by Mon night)*
+- [x] **S1 — Stretch: hybrid semantic search** *(built ahead of P6 at Daniel's call; ADR 0008 written in P9)*
   Embedding provider interface (fastembed default, Bedrock optional), embeddings at index time (bootstrap + streaming), OpenSearch hybrid query + normalization search pipeline, `mode=hybrid`, ADR 0008.
   **Done when:** "backend engineers in Heredia" returns relevant people who don't literally match all words.
 
@@ -538,3 +538,12 @@ Bring the environment up **Tuesday**, keep it running through the interview, and
 | 2026-12-02 | UI always requests `debug=1` and sends impressions for the top 10 of each search, clicks on open | The Debug panel is part of the demo; impressions/clicks feed `search.events` |
 | 2026-12-02 | `make redis-rebuild` | Valkey isn't persisted locally; a Docker restart empties it (graph state + persona PYMK rebuilt from Postgres) |
 | 2026-12-02 | Verified the Section 17 demo end to end in Edge (Playwright, scratch script) on 20K users: cache miss→hit, different María per persona, Connect → feed → PYMK refresh, edit indexed ~1.0 s after write, block gone on next request; mobile 390 px layout | P5 done-when |
+| 2026-12-03 | P6 deferred; S1 built before P7 | Daniel's call: P6 isn't visible in a demo, S1 improves every descriptive search. P6 becomes "future work" in the presentation |
+| 2026-12-03 | Embeddings: fastembed `minishlab/potion-multilingual-128M` (static model2vec, 256 dims), behind an `Embedder` protocol | Measured on CPU: ~23K profiles/s vs ~56/s for `paraphrase-multilingual-MiniLM-L12-v2` (200K users: seconds vs ~1 h); query embedding ~1 ms. Multilingual (ES/EN). Trade-off: weaker semantics, e.g. "ML" isn't understood as machine learning. A transformer or Bedrock Titan fits behind the same interface |
+| 2026-12-03 | Embed only descriptive text (title, headline, company, industry, school, city, country), never the name; round vectors to 4 decimals; bake the model into the Docker image | Names carry no meaning for a semantic model and stay with BM25 + prefix; -62% bulk payload; no model download at container start (and none on AWS) |
+| 2026-12-03 | New index `people_v2` (knn_vector HNSW, lucene, cosine; english-stemmed `title.en`/`headline.en`; `company_industry`); `ensure_index` never creates a second index under an existing alias (logs `index.outdated`; `make seed` moves it) | A second index under `people` would duplicate every hit |
+| 2026-12-03 | Hybrid = OpenSearch `hybrid` query (descriptive BM25 + k-NN, same privacy/filters on both sides) + search pipeline `people-hybrid` (min_max, arithmetic mean 0.5/0.5); `mode=hybrid` opt-in on `/v1/search`, the UI defaults to it with a Keyword toggle | Filters inside the k-NN clause keep privacy exact (no post-filter leaks). The keyword side is a per-term `multi_match` across fields (stopwords dropped, fuzzy, `2<75%`), so "backend engineers in Heredia" matches role in one field and city in another; plain keyword search finds 0 for it |
+| 2026-12-03 | Hybrid ranking gates social boosts at 0.75 of the best text score (keyword mode: unchanged) | Hybrid scores are compressed into [0,1]; with the keyword gate a persona's Medellín colleagues outranked actual Heredia backend engineers |
+| 2026-12-03 | Profiles with nothing descriptive (or only unknown words) get no vector; a query embedding to a zero vector runs as keyword | OpenSearch rejects zero vectors for cosine; the integration suite caught name-only users going to the DLQ |
+| 2026-12-03 | Eval adds Precision@5 for descriptive hybrid queries (min 0.8) and runs the privacy "hidden" checks in both modes: `make eval` 46/46 | Sofía's "backend engineers in Heredia" has P@5 = 0.8: a Staff Backend Engineer in Liberia (right role, wrong city) at #5, because a city is a soft hint on the vector side. Accepted; a city-intent parser would fix it |
+| 2026-12-03 | Measured locally (20K users): hybrid search warm ~85–235 ms server-side (query embedding ~1 ms); first k-NN query after a restart ~1 s (graph load); `bootstrap-index` 53 s with vectors (25 s without) | Index-time cost is the bulk payload, not the model. At 200K: ~8–9 min estimated |

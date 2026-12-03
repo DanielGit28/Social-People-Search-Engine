@@ -31,6 +31,7 @@ curl -s 'localhost:8000/v1/typeahead?q=maria' -H 'X-Viewer-Id: 1'          # ana
 curl -s 'localhost:8000/v1/typeahead?q=maria' -H 'X-Viewer-Id: 3'          # sofia's: a different one
 curl -s 'localhost:8000/v1/typeahead?q=maria&debug=1' -H 'X-Viewer-Id: 3'  # + timings, score breakdown
 curl -s 'localhost:8000/v1/search?q=backend%20engineer&city_id=2' -H 'X-Viewer-Id: 1'
+curl -s 'localhost:8000/v1/search?q=backend%20engineers%20in%20Heredia&mode=hybrid' -H 'X-Viewer-Id: 3'  # semantic (BM25 + k-NN)
 curl -s localhost:8000/v1/users/6 -H 'X-Viewer-Id: 1'                      # a profile, as ana sees it
 make eval    # golden relevance + privacy checks
 make bench   # quick latency check vs the SLOs

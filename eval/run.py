@@ -19,21 +19,28 @@ DB = os.environ.get("EVAL_DATABASE_URL", "postgresql://people:people@localhost:5
 ROOT = Path(__file__).parent
 
 
-def call(endpoint: str, viewer: int | None, q: str, limit: int = 20) -> list[dict[str, Any]]:
+MODES = ("keyword", "hybrid")
+
+
+def call(
+    endpoint: str, viewer: int | None, q: str, limit: int = 20, mode: str | None = None
+) -> list[dict[str, Any]]:
     headers = {"X-Viewer-Id": str(viewer)} if viewer else {}
     params: dict[str, Any] = {"q": q, "limit": limit}
+    if mode:
+        params["mode"] = mode
     r = httpx.get(f"{API}/v1/{endpoint}", params=params, headers=headers, timeout=10)
     r.raise_for_status()
     items: list[dict[str, Any]] = r.json()["items"]
     return items
 
 
-def all_search_ids(viewer: int, q: str) -> set[int]:
+def all_search_ids(viewer: int, q: str, mode: str = "keyword") -> set[int]:
     """Every id the viewer can reach for q (walks all pages, max 200)."""
     ids: set[int] = set()
     cursor = None
     while True:
-        params: dict[str, Any] = {"q": q, "limit": 50}
+        params: dict[str, Any] = {"q": q, "limit": 50, "mode": mode}
         if cursor:
             params["cursor"] = cursor
         r = httpx.get(
@@ -48,7 +55,7 @@ def all_search_ids(viewer: int, q: str) -> set[int]:
 
 
 def main() -> int:
-    golden = yaml.safe_load((ROOT / "golden.yaml").read_text())
+    golden = yaml.safe_load((ROOT / "golden.yaml").read_text(encoding="utf-8"))
     personas = {p["handle"]: p["id"] for p in httpx.get(f"{API}/v1/demo/personas").json()}
     results: list[dict[str, Any]] = []
 
@@ -75,7 +82,22 @@ def main() -> int:
         ok = len(set(tops.values())) == len(tops) and None not in tops.values()
         record(f"distinct top-1 for {spec['query']!r}", ok, json.dumps(tops))
 
-    print("== Privacy (sampled from the database)")
+    print("== Semantic (mode=hybrid, S1)")
+    for case in golden.get("semantic", []):
+        items = call("search", personas[case["viewer"]], case["query"], mode="hybrid")
+        top = items[: case["top"]]
+        want_city, want_title = case["expect"]["city"], case["expect"]["title_contains"].lower()
+        misses = [
+            f"{i['title']} @ {i['city']}"
+            for i in top
+            if i["city"] != want_city or want_title not in (i["title"] or "").lower()
+        ]
+        precision = (len(top) - len(misses)) / case["top"]
+        ok = precision >= case.get("min_precision", 1.0)
+        name = f"{case['viewer']} hybrid {case['query']!r} P@{case['top']}"
+        record(name, ok, f"P@{case['top']}={precision:.2f} misses={misses}")
+
+    print("== Privacy (sampled from the database; hidden-checks run in every search mode)")
     with psycopg.connect(DB) as conn:
         private = conn.execute(
             """
@@ -110,26 +132,30 @@ def main() -> int:
             pid in all_search_ids(friend, name),
             name,
         )
-        record(
-            f"private {pid} hidden from stranger {stranger}",
-            pid not in all_search_ids(stranger, name),
-            name,
-        )
+        for mode in MODES:
+            record(
+                f"private {pid} hidden from stranger {stranger} ({mode})",
+                pid not in all_search_ids(stranger, name, mode),
+                name,
+            )
     for blocker, blocked, blocker_name, blocked_name in blocks:
-        record(
-            f"blocked {blocked} hidden from blocker {blocker}",
-            blocked not in all_search_ids(blocker, blocked_name),
-            blocked_name,
-        )
-        record(
-            f"blocker {blocker} hidden from blocked {blocked}",
-            blocker not in all_search_ids(blocked, blocker_name),
-            blocker_name,
-        )
+        for mode in MODES:
+            record(
+                f"blocked {blocked} hidden from blocker {blocker} ({mode})",
+                blocked not in all_search_ids(blocker, blocked_name, mode),
+                blocked_name,
+            )
+            record(
+                f"blocker {blocker} hidden from blocked {blocked} ({mode})",
+                blocker not in all_search_ids(blocked, blocker_name, mode),
+                blocker_name,
+            )
 
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
-    (out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False))
+    (out / "report.json").write_text(
+        json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     failed = [r for r in results if not r["ok"]]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
     return 1 if failed else 0

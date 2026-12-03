@@ -7,10 +7,19 @@ import { ProfileDrawer } from "./ProfileDrawer";
 import { PymkPanel } from "./Pymk";
 import { FilterSidebar, ResultList } from "./Results";
 import { SearchBox } from "./SearchBox";
-import type { DebugRecord, Filters, Persona, PersonItem, PymkResponse, SearchResponse } from "./types";
+import type {
+  DebugRecord,
+  Filters,
+  Persona,
+  PersonItem,
+  PymkResponse,
+  SearchMode,
+  SearchResponse,
+} from "./types";
 import { Avatar, Button, Spinner, cx } from "./ui";
 
 const VIEWER_KEY = "people-search.viewer";
+const MODE_KEY = "people-search.mode";
 const IMPRESSIONS_PER_SEARCH = 10;
 // Writes go API -> outbox -> Kafka -> workers; re-read a few times so the UI catches up
 // within the pipeline's ~1-2 s without polling forever.
@@ -19,6 +28,7 @@ const CATCH_UP_MS = [1200, 3000, 6000];
 interface SearchState {
   q: string;
   filters: Filters;
+  mode: SearchMode;
 }
 
 export default function App() {
@@ -28,6 +38,10 @@ export default function App() {
     return saved ? Number(saved) : null;
   });
   const [query, setQuery] = useState("");
+  // Semantic (hybrid BM25 + k-NN) by default; Keyword is the plain BM25 baseline to compare.
+  const [mode, setMode] = useState<SearchMode>(() =>
+    localStorage.getItem(MODE_KEY) === "keyword" ? "keyword" : "hybrid",
+  );
   const [submitted, setSubmitted] = useState<SearchState | null>(null);
   const [search, setSearch] = useState<SearchResponse | null>(null);
   const [items, setItems] = useState<PersonItem[]>([]);
@@ -69,7 +83,7 @@ export default function App() {
       const seq = ++searchSeq.current;
       if (!opts.quiet) setSearching(true);
       try {
-        const { data, ms } = await api.search(viewer, state.q, state.filters);
+        const { data, ms } = await api.search(viewer, state.q, state.filters, state.mode);
         if (seq !== searchSeq.current) return; // a newer search started
         setSearch(data);
         setItems(data.items);
@@ -82,7 +96,7 @@ export default function App() {
         });
         setDebug({
           kind: "search",
-          label: `search "${state.q}"${Object.keys(data.filters).length ? " + filters" : ""}`,
+          label: `${data.mode === "hybrid" ? "semantic" : "keyword"} search "${state.q}"${Object.keys(data.filters).length ? " + filters" : ""}`,
           cacheHit: data.cache_hit,
           timings: data.timings ?? {},
           traceId: data.trace_id ?? null,
@@ -110,7 +124,13 @@ export default function App() {
     if (!submitted || !search?.next_cursor) return;
     setLoadingMore(true);
     try {
-      const { data } = await api.search(viewer, submitted.q, submitted.filters, search.next_cursor);
+      const { data } = await api.search(
+        viewer,
+        submitted.q,
+        submitted.filters,
+        submitted.mode,
+        search.next_cursor,
+      );
       setSearch(data);
       setItems((prev) => [...prev, ...data.items]);
     } finally {
@@ -202,7 +222,13 @@ export default function App() {
 
   // --- render ---------------------------------------------------------------------------
 
-  const submit = (q: string) => setSubmitted({ q, filters: q === submitted?.q ? submitted.filters : {} });
+  const submit = (q: string) =>
+    setSubmitted({ q, filters: q === submitted?.q ? submitted.filters : {}, mode });
+  const changeMode = (next: SearchMode) => {
+    setMode(next);
+    localStorage.setItem(MODE_KEY, next);
+    if (submitted) setSubmitted({ ...submitted, mode: next });
+  };
   const openFromSearch = (item: PersonItem, position: number) => {
     if (search) api.signal(viewer, "click", search.query_hash, item.id, position);
     setProfileId(item.id);
@@ -285,7 +311,7 @@ export default function App() {
               facets={search.facets}
               filters={submitted.filters}
               names={facetNames}
-              onChange={(filters) => setSubmitted({ q: submitted.q, filters })}
+              onChange={(filters) => setSubmitted({ ...submitted, filters })}
             />
           )}
         </div>
@@ -295,6 +321,8 @@ export default function App() {
             <ResultList
               query={submitted.q}
               total={search.total}
+              mode={submitted.mode}
+              onMode={changeMode}
               items={items}
               hasMore={!!search.next_cursor}
               loading={searching}
@@ -365,7 +393,14 @@ export default function App() {
 }
 
 function Welcome({ persona, onTry }: { persona: Persona | null; onTry: (q: string) => void }) {
-  const tries = ["maria", "jose rodri", "backend engineer", "Kodama Labs", "daniel mora"];
+  const tries = [
+    "maria",
+    "jose rodri",
+    "backend engineers in Heredia",
+    "product managers in Bogota",
+    "Kodama Labs",
+    "daniel mora",
+  ];
   return (
     <section className="rounded-2xl bg-white p-8 ring-1 ring-slate-200">
       <h1 className="text-2xl font-semibold tracking-tight">Find people you know</h1>

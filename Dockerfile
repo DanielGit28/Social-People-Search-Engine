@@ -18,6 +18,11 @@ COPY services services
 COPY seed seed
 RUN uv sync --frozen --no-dev
 
+# S1: bake the embedding model into the image, so containers never download it at runtime.
+ARG EMBEDDING_MODEL=minishlab/potion-multilingual-128M
+ENV FASTEMBED_CACHE_PATH=/app/models HF_HUB_DISABLE_TELEMETRY=1
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('${EMBEDDING_MODEL}')"
+
 RUN useradd --create-home --uid 1000 app && chown -R app /app
 USER app
 EXPOSE 8000
