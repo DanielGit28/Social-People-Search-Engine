@@ -70,6 +70,12 @@ Embeddings come from a small multilingual model (`potion-multilingual-128M`, 256
 
 ### AWS architecture
 
+![AWS architecture, generated with Archify](docs/architecture.svg)
+
+Generated with [Archify](https://github.com/tt-a1i/archify) from [docs/architecture.archify.json](docs/architecture.archify.json). For the interactive version (hover any component for an explanation, export as PNG), download and open [docs/architecture.html](docs/architecture.html) in a browser. To regenerate it: `node <archify>/archify/bin/archify.mjs finalize architecture docs/architecture.archify.json docs/architecture.html --quality showcase`.
+
+The same deployment as a Mermaid diagram:
+
 ```mermaid
 flowchart LR
   U((User)) -->|HTTPS| CF[CloudFront]

@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Social People Search Engine on AWS",
+    "subtitle": "Personalized typeahead, semantic search and PYMK, fed by an outbox + Kafka pipeline",
+    "output": "docs/architecture.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "users", "type": "external", "label": "Users", "sublabel": "browser", "explanation": "No login in the demo: the X-Viewer-Id header says who is asking, and results are ranked for that viewer." },
+    { "id": "cdn", "type": "cloud", "label": "CloudFront", "sublabel": "HTTPS edge", "explanation": "Serves the React app from S3 and forwards /v1/*, /health and /ready to the app host with caching disabled." },
+    { "id": "site", "type": "frontend", "label": "S3 + React app", "sublabel": "private bucket (OAC)", "explanation": "Vite + React + TypeScript + Tailwind build, readable only by this CloudFront distribution." },
+    { "id": "api", "type": "backend", "label": "FastAPI", "sublabel": "search · typeahead · PYMK", "tag": "EC2 :80", "explanation": "Retrieves up to 200 candidates from OpenSearch (BM25, or hybrid BM25 + k-NN), then re-ranks them with the viewer's social graph from Valkey. Writes go to Postgres together with an outbox row in one transaction." },
+    { "id": "relay", "type": "backend", "label": "outbox-relay", "sublabel": "Postgres → Kafka", "explanation": "Publishes outbox rows to Kafka in order; no dual writes from the API." },
+    { "id": "kafka", "type": "messagebus", "label": "Kafka (KRaft)", "sublabel": "self-hosted, own EBS", "explanation": "users / connections / blocks / search events. Single broker in Docker because MSK is not on the AWS Free plan; production would use MSK across 3 AZs." },
+    { "id": "indexer", "type": "backend", "label": "indexer", "sublabel": "+ embeddings", "explanation": "Builds search documents, embeds profile text with a 256-dim multilingual model on CPU, and bulk-indexes with external versioning (replays are no-ops)." },
+    { "id": "graph", "type": "backend", "label": "graph-worker", "sublabel": "graph + PYMK", "explanation": "Keeps connection/block sets and profile features in Valkey and recomputes People You May Know for both users after a new connection." },
+    { "id": "signals", "type": "backend", "label": "signals-worker", "sublabel": "clicks → popularity", "explanation": "Counts search clicks effectively-once and rebuilds a rolling 7-day popularity signal used in ranking." },
+    { "id": "pg", "type": "database", "label": "RDS PostgreSQL 16", "sublabel": "source of truth", "explanation": "Users, connections, blocks and the outbox. OpenSearch and Valkey are derived and can be rebuilt from it." },
+    { "id": "valkey", "type": "database", "label": "ElastiCache Valkey", "sublabel": "graph · caches · PYMK", "explanation": "Social graph sets, result caches keyed by index generation, PYMK lists and popularity." },
+    { "id": "os", "type": "database", "label": "OpenSearch Service", "sublabel": "BM25 + k-NN (HNSW)", "explanation": "people_v2 index behind the people alias; hybrid search pipeline with min-max normalization (0.7 keyword / 0.3 semantic). Privacy and blocks are filters inside the query on both sides." },
+    { "id": "ssm", "type": "security", "label": "SSM", "sublabel": "Run Command · Parameter Store", "explanation": "No SSH. Deploys and seed jobs run through Run Command; connection strings and the generated DB password are SecureString parameters." },
+    { "id": "ecr", "type": "cloud", "label": "ECR", "sublabel": "backend image", "explanation": "One image for the API, every worker and the seed jobs." },
+    { "id": "cw", "type": "cloud", "label": "CloudWatch", "sublabel": "logs · metrics · dashboard", "explanation": "JSON logs from every container; metric filters for API latency (p50/p95/p99) and 5xx; dashboard and 5xx alarm; AWS Budget alerts." }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "AWS us-east-1 · VPC (no NAT gateway)", "wraps": ["api", "relay", "kafka", "indexer", "graph", "signals", "pg", "valkey", "os"] },
+    { "kind": "security-group", "label": "EC2 m7i-flex.large · Docker Compose · :80 from CloudFront only", "wraps": ["api", "relay", "kafka", "indexer", "graph", "signals"] }
+  ],
+  "connections": [
+    { "id": "users-cdn", "from": "users", "to": "cdn", "label": "HTTPS", "variant": "emphasis" },
+    { "id": "cdn-site", "from": "cdn", "to": "site", "label": "static", "variant": "dashed" },
+    { "id": "cdn-api", "from": "cdn", "to": "api", "label": "/v1/*", "variant": "emphasis" },
+    { "id": "api-os", "from": "api", "to": "os", "label": "retrieve" },
+    { "id": "api-valkey", "from": "api", "to": "valkey", "label": "graph + cache" },
+    { "id": "api-pg", "from": "api", "to": "pg", "label": "write + outbox" },
+    { "id": "pg-relay", "from": "pg", "to": "relay", "label": "outbox", "variant": "dashed" },
+    { "id": "relay-kafka", "from": "relay", "to": "kafka", "label": "publish" },
+    { "id": "api-kafka", "from": "api", "to": "kafka", "label": "click events", "variant": "dashed" },
+    { "id": "kafka-indexer", "from": "kafka", "to": "indexer" },
+    { "id": "kafka-graph", "from": "kafka", "to": "graph" },
+    { "id": "kafka-signals", "from": "kafka", "to": "signals" },
+    { "id": "indexer-os", "from": "indexer", "to": "os", "label": "bulk index" },
+    { "id": "graph-valkey", "from": "graph", "to": "valkey", "label": "sets + PYMK" },
+    { "id": "signals-valkey", "from": "signals", "to": "valkey", "label": "pop:7d" },
+    { "id": "ssm-api", "from": "ssm", "to": "api", "label": "deploy · .env", "variant": "security" },
+    { "id": "ecr-api", "from": "ecr", "to": "api", "label": "pull", "variant": "dashed" },
+    { "id": "api-cw", "from": "api", "to": "cw", "label": "logs", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Read path", "items": ["OpenSearch retrieves 200 candidates (BM25 or hybrid k-NN)", "API re-ranks by degree, mutuals, shared context, popularity", "Every result explains why it's there"] },
+    { "dot": "emerald", "title": "Write path", "items": ["Postgres write + outbox row in one transaction", "Kafka fans out to indexer, graph-worker, signals-worker", "Edit → searchable in ~1–2 s; replays change nothing"] },
+    { "dot": "rose", "title": "Security", "items": ["Data stores in private subnets, app-host SG only", "Host accepts :80 only from CloudFront", "No SSH: SSM Run Command + Parameter Store"] }
+  ]
+}
